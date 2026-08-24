@@ -1,0 +1,465 @@
+//! Windows implementation of the OS data the highlighter needs.
+//!
+//! The macOS broker keeps accessibility handles in its own fields, but windows-rs COM interfaces are
+//! neither `Send` nor `Sync`, and Tauri requires managed state to be both. Splitting the two roles
+//! keeps that honest: [`WindowsBroker`] holds only plain data and is safe to manage, while all UI
+//! Automation handles live in a thread-local [`UiaReader`] owned by whichever thread runs the
+//! highlighter event loop. That also matches COM's own rule that apartment state is per-thread.
+
+mod app_catalog;
+mod app_icons;
+mod apply_suggestion;
+mod dpi;
+mod text_range;
+mod uia;
+
+use harper_core::linting::Lint;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tracing::error;
+use windows::Win32::UI::Accessibility::{IUIAutomation, IUIAutomationElement};
+
+use crate::config::Integration;
+use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, OsBroker};
+use crate::rect::{ActionableLint, Rect};
+
+use self::app_catalog::AppSearchIndex;
+
+/// How long a UI Automation read stays usable before the reader talks to the target app again.
+///
+/// The highlighter polls at monitor refresh rate, but every UIA call is a cross-process COM
+/// round-trip, so answering each frame from the target app would cost far more than it renders.
+const SNAPSHOT_TTL: Duration = Duration::from_millis(100);
+
+/// How long a focused PID keeps being trusted after the highlighter itself takes focus.
+const FOCUS_MEMORY: Duration = Duration::from_secs(3);
+
+/// How long a window must hold still before highlights are drawn over it again.
+const WINDOW_MOVEMENT_SETTLE: Duration = Duration::from_millis(150);
+
+/// Pixel slack below which a bounding-rect difference is treated as measurement noise.
+const WINDOW_FRAME_TOLERANCE: f64 = 0.5;
+
+thread_local! {
+    /// UI Automation state for the current thread.
+    ///
+    /// COM interfaces cannot cross threads without marshalling, so the reader is created lazily on
+    /// whichever thread first asks for lint boxes and never leaves it.
+    static READER: RefCell<Option<UiaReader>> = const { RefCell::new(None) };
+}
+
+/// Windows platform broker.
+///
+/// Everything here is plain data: the Tauri-managed copy of this broker only answers app catalog,
+/// icon, and permission questions, none of which need UI Automation.
+pub struct WindowsBroker {
+    integrations: Arc<Mutex<Vec<Integration>>>,
+    app_search_index: Mutex<AppSearchIndex>,
+    icon_cache: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+impl WindowsBroker {
+    pub fn new(integrations: Arc<Mutex<Vec<Integration>>>) -> Self {
+        Self {
+            integrations,
+            app_search_index: Mutex::new(AppSearchIndex::new()),
+            icon_cache: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl Default for WindowsBroker {
+    fn default() -> Self {
+        Self::new(Arc::new(Mutex::new(Integration::curated_integrations())))
+    }
+}
+
+impl OsBroker for WindowsBroker {
+    fn get_boxes(
+        &mut self,
+        lint_text: &mut dyn FnMut(&str) -> BTreeMap<String, Vec<Lint>>,
+    ) -> Vec<ActionableLint> {
+        let integrations = self.integrations.clone();
+
+        READER.with_borrow_mut(|reader| {
+            let reader = reader.get_or_insert_with(UiaReader::new);
+            reader.read(&integrations, lint_text)
+        })
+    }
+
+    fn cursor_position(&self) -> Option<egui::Pos2> {
+        dpi::logical_cursor_position()
+    }
+
+    /// Windows exposes UI Automation to any desktop process, so there is no permission to request.
+    ///
+    /// ponytail: processes running elevated stay unreadable from a non-elevated Harper. Fixing that
+    /// needs a signed `uiAccess` manifest, which is a distribution problem rather than a code one.
+    fn accessibility_permission_status(&self) -> AccessibilityPermissionStatus {
+        AccessibilityPermissionStatus::Granted
+    }
+
+    fn system_integration_display_name(&self, executable_name: &str) -> String {
+        self.app_search_index
+            .lock()
+            .ok()
+            .and_then(|index| index.display_name(executable_name))
+            .unwrap_or_else(|| app_catalog::display_name_from_executable(executable_name))
+    }
+
+    fn installed_application_bundle_ids(&self) -> Result<Vec<String>, String> {
+        Ok(self
+            .search_apps("")?
+            .into_iter()
+            .map(|result| result.bundle_id)
+            .collect())
+    }
+
+    fn application_icon_png(&self, executable_name: &str) -> Result<Vec<u8>, String> {
+        let executable_name = executable_name.trim().to_lowercase();
+
+        if executable_name.is_empty() {
+            return Err("Executable name cannot be empty.".to_string());
+        }
+
+        if let Some(icon_png) = self
+            .icon_cache
+            .lock()
+            .map_err(|error| format!("Failed to read application icon cache: {error}"))?
+            .get(&executable_name)
+            .cloned()
+        {
+            return Ok(icon_png);
+        }
+
+        let path = self.executable_path(&executable_name).ok_or_else(|| {
+            format!("No installed application found for executable {executable_name}.")
+        })?;
+        let icon_png = app_icons::icon_png(&path)?;
+
+        self.icon_cache
+            .lock()
+            .map_err(|error| format!("Failed to update application icon cache: {error}"))?
+            .insert(executable_name, icon_png.clone());
+
+        Ok(icon_png)
+    }
+
+    fn launch_app_bundle(&self, executable_name: &str) -> Result<(), String> {
+        let executable_name = executable_name.trim().to_lowercase();
+
+        if executable_name.is_empty() {
+            return Err("Executable name cannot be empty.".to_string());
+        }
+
+        // Fall back to the bare name so `PATH` and Windows app execution aliases still resolve
+        // Store-delivered apps such as Notepad, which have no Start Menu shortcut target.
+        let command = self
+            .executable_path(&executable_name)
+            .unwrap_or_else(|| executable_name.clone().into());
+
+        std::process::Command::new(&command)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("Failed to launch {executable_name}: {error}"))
+    }
+
+    fn search_apps(&self, query: &str) -> Result<Vec<AppSearchResult>, String> {
+        let mut index = self
+            .app_search_index
+            .lock()
+            .map_err(|_| "Could not lock search index.".to_owned())?;
+
+        if index.is_empty() {
+            index.populate()?;
+        }
+
+        Ok(index.search(query))
+    }
+}
+
+impl WindowsBroker {
+    /// Resolves an executable name to a full path, preferring the Start Menu index.
+    fn executable_path(&self, executable_name: &str) -> Option<std::path::PathBuf> {
+        let mut index = self.app_search_index.lock().ok()?;
+
+        if index.is_empty() {
+            let _ = index.populate();
+        }
+
+        index
+            .path(executable_name)
+            .or_else(|| app_catalog::path_from_environment(executable_name))
+    }
+}
+
+/// A UI Automation read of the focused text element, reused between refreshes.
+///
+/// [`ActionableLint`] owns a one-shot callback and therefore cannot be cloned, so a cached read
+/// stores the plain lint data and rebuilds the callbacks on every request instead.
+struct Snapshot {
+    taken_at: Instant,
+    element: IUIAutomationElement,
+    text: String,
+    lints: Vec<SnapshotLint>,
+}
+
+struct SnapshotLint {
+    rect: Rect,
+    rule_name: String,
+    lint: Lint,
+}
+
+/// Last observed bounds of the focused element, used to hide highlights while a window is dragged.
+struct WindowMovement {
+    process_id: u32,
+    frame: Rect,
+    last_changed_at: Instant,
+}
+
+/// Thread-local owner of every UI Automation handle.
+struct UiaReader {
+    automation: Option<IUIAutomation>,
+    last_focused: Option<(u32, IUIAutomationElement, Instant)>,
+    snapshot: Option<Snapshot>,
+    window_movement: Option<WindowMovement>,
+}
+
+impl UiaReader {
+    fn new() -> Self {
+        let automation = uia::create_automation();
+
+        if automation.is_none() {
+            error!("Unable to create the UI Automation client; highlighting is disabled.");
+        }
+
+        Self {
+            automation,
+            last_focused: None,
+            snapshot: None,
+            window_movement: None,
+        }
+    }
+
+    fn read(
+        &mut self,
+        integrations: &Arc<Mutex<Vec<Integration>>>,
+        lint_text: &mut dyn FnMut(&str) -> BTreeMap<String, Vec<Lint>>,
+    ) -> Vec<ActionableLint> {
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.taken_at.elapsed() < SNAPSHOT_TTL)
+        {
+            return self.rebuild_actionable_lints();
+        }
+
+        let Some(automation) = self.automation.clone() else {
+            return Vec::new();
+        };
+
+        let Some((process_id, element)) = self.target_element(&automation) else {
+            return self.clear();
+        };
+
+        let Some(executable_name) = uia::executable_name_for_process(process_id) else {
+            return self.clear();
+        };
+
+        let integration_enabled = match integrations.lock() {
+            Ok(integrations) => {
+                Integration::is_integration_enabled_in(&integrations, &executable_name)
+            }
+            Err(error) => {
+                error!("Unable to read integrations: {error}");
+                false
+            }
+        };
+
+        if !integration_enabled {
+            return self.clear();
+        }
+
+        // Hide highlights while the window is moving to avoid "sliding" behavior.
+        if self.window_is_moving(process_id, &element) {
+            return Vec::new();
+        }
+
+        if !uia::is_supported_text_element(&element) {
+            return self.clear();
+        }
+
+        let Some(document_range) = uia::text_pattern(&element)
+            .as_ref()
+            .and_then(uia::document_range)
+        else {
+            return self.clear();
+        };
+
+        let Some(text) = uia::range_text(&document_range) else {
+            return self.clear();
+        };
+
+        let mut lints = Vec::new();
+
+        for (rule_name, rule_lints) in lint_text(&text) {
+            for lint in rule_lints {
+                if let Some(rect) = text_range::rect_for_span(&document_range, &text, lint.span) {
+                    lints.push(SnapshotLint {
+                        rect,
+                        rule_name: rule_name.clone(),
+                        lint,
+                    });
+                }
+            }
+        }
+
+        self.snapshot = Some(Snapshot {
+            taken_at: Instant::now(),
+            element,
+            text,
+            lints,
+        });
+
+        self.rebuild_actionable_lints()
+    }
+
+    /// Drops cached state and reports that there is nothing to highlight.
+    fn clear(&mut self) -> Vec<ActionableLint> {
+        self.snapshot = None;
+        self.window_movement = None;
+
+        Vec::new()
+    }
+
+    /// Rebuilds the one-shot suggestion callbacks around the cached lint data.
+    fn rebuild_actionable_lints(&self) -> Vec<ActionableLint> {
+        let Some(snapshot) = &self.snapshot else {
+            return Vec::new();
+        };
+
+        snapshot
+            .lints
+            .iter()
+            .map(|snapshot_lint| {
+                let element = snapshot.element.clone();
+                let source_text = snapshot.text.clone();
+                let lint = snapshot_lint.lint.clone();
+
+                ActionableLint::new(
+                    snapshot_lint.rect,
+                    snapshot_lint.rule_name.clone(),
+                    snapshot_lint.lint.clone(),
+                    snapshot.text.clone(),
+                    move |suggestion| {
+                        apply_suggestion::apply(&element, &source_text, &lint, &suggestion);
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// The element the user is actually editing, and the process that owns it.
+    ///
+    /// The overlay does not carry `WS_EX_NOACTIVATE`, so clicking a highlight activates it and makes
+    /// the highlighter itself the focused application. Remembering the whole element — not just its
+    /// PID — is what lets the next read keep targeting the app the user was writing in. Remembering
+    /// only the PID would leave every later call still inspecting the overlay's own focused element,
+    /// which is not a text control, so the lints would be dropped and the open suggestion card would
+    /// vanish the instant it was clicked.
+    fn target_element(
+        &mut self,
+        automation: &IUIAutomation,
+    ) -> Option<(u32, IUIAutomationElement)> {
+        if let Some(element) = uia::focused_element(automation)
+            && let Some(process_id) = uia::element_process_id(&element)
+        {
+            if process_id != std::process::id() {
+                self.last_focused = Some((process_id, element.clone(), Instant::now()));
+
+                return Some((process_id, element));
+            }
+
+            // Focus is genuinely on a Harper window (the user is interacting with the overlay's
+            // suggestion card), so keep serving the remembered target and push its deadline out
+            // for as long as that interaction lasts.
+            let (process_id, element, _) = self
+                .last_focused
+                .as_ref()
+                .filter(|(_, _, seen_at)| seen_at.elapsed() < FOCUS_MEMORY)
+                .cloned()?;
+
+            self.last_focused = Some((process_id, element.clone(), Instant::now()));
+
+            return Some((process_id, element));
+        }
+
+        // Focus is unreadable (a game, the lock screen, an app UIA can't see). Keep using the
+        // remembered target but let its deadline run out: refreshing it here would re-arm the
+        // window every ~16ms poll and pin a stale element forever.
+        self.last_focused
+            .as_ref()
+            .filter(|(_, _, seen_at)| seen_at.elapsed() < FOCUS_MEMORY)
+            .map(|(process_id, element, _)| (*process_id, element.clone()))
+    }
+
+    /// Reports whether the focused element has settled since it last changed position.
+    fn window_is_moving(&mut self, process_id: u32, element: &IUIAutomationElement) -> bool {
+        let Some(frame) = uia::element_bounding_rect(element) else {
+            self.window_movement = None;
+            return true;
+        };
+
+        let now = Instant::now();
+        let Some(state) = &mut self.window_movement else {
+            self.window_movement = Some(WindowMovement {
+                process_id,
+                frame,
+                last_changed_at: now.checked_sub(WINDOW_MOVEMENT_SETTLE).unwrap_or(now),
+            });
+            return false;
+        };
+
+        if state.process_id != process_id {
+            state.process_id = process_id;
+            state.frame = frame;
+            state.last_changed_at = now.checked_sub(WINDOW_MOVEMENT_SETTLE).unwrap_or(now);
+            return false;
+        }
+
+        if frame_changed(state.frame, frame) {
+            state.frame = frame;
+            state.last_changed_at = now;
+            return true;
+        }
+
+        now.duration_since(state.last_changed_at) < WINDOW_MOVEMENT_SETTLE
+    }
+}
+
+fn frame_changed(previous: Rect, current: Rect) -> bool {
+    !nearly_equal(previous.x, current.x)
+        || !nearly_equal(previous.y, current.y)
+        || !nearly_equal(previous.width, current.width)
+        || !nearly_equal(previous.height, current.height)
+}
+
+fn nearly_equal(left: f64, right: f64) -> bool {
+    (left - right).abs() <= WINDOW_FRAME_TOLERANCE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_changes_ignore_sub_pixel_jitter() {
+        let base = Rect::new(10.0, 20.0, 100.0, 40.0);
+
+        assert!(!frame_changed(base, Rect::new(10.4, 20.0, 100.0, 40.0)));
+        assert!(frame_changed(base, Rect::new(12.0, 20.0, 100.0, 40.0)));
+        assert!(frame_changed(base, Rect::new(10.0, 20.0, 100.0, 48.0)));
+    }
+}

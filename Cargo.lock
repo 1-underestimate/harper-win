@@ -4200,6 +4200,7 @@ dependencies = [
  "egui_commonmark",
  "harper-core",
  "harper-dictionary-wordlist",
+ "image",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "pollster",
@@ -4215,6 +4216,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows 0.62.2",
  "winit",
 ]
 
