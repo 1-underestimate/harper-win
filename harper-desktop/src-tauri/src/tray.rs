@@ -88,7 +88,14 @@ fn service_status_color(is_running: bool) -> [u8; 4] {
 }
 
 pub fn menu_bar_icon(is_running: bool) -> tauri::Result<Image<'static>> {
-    let icon = Image::from_bytes(include_bytes!("../icons/menu-bar-icon.png"))?;
+    // macOS renders the template glyph itself; on Windows that same glyph is black-on-transparent,
+    // which disappears against the (default-dark) taskbar, so use the colored logo there instead.
+    #[cfg(not(windows))]
+    let icon_bytes: &[u8] = include_bytes!("../icons/menu-bar-icon.png");
+    #[cfg(windows)]
+    let icon_bytes: &[u8] = include_bytes!("../icons/32x32.png");
+
+    let icon = Image::from_bytes(icon_bytes)?;
     let width = icon.width();
     let height = icon.height();
     let mut rgba = icon.rgba().to_vec();

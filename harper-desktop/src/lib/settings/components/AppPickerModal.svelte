@@ -1,6 +1,7 @@
 <script lang="ts">
 import { onMount } from 'svelte';
 import { type AppSearchResult, Client } from '$lib/client';
+import { isWindows } from '$lib/platform';
 import AppIcon from './AppIcon.svelte';
 
 export let bundleId = '';
@@ -144,7 +145,7 @@ function submit() {
         {#if isDuplicate}
           <div class="empty">That application is already configured.</div>
         {:else}
-          <div class="empty">No matching apps found. Try typing the bundle ID directly (e.g., com.apple.TextEdit)</div>
+          <div class="empty">No matching apps found. Try typing the {isWindows ? "application name" : "bundle ID"} directly (e.g., {isWindows ? "notepad.exe" : "com.apple.TextEdit"})</div>
         {/if}
       {:else}
         <div class="empty">Search for an app by name, or enter the bundle ID directly.</div>

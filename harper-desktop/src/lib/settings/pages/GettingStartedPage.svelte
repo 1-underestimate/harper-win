@@ -1,6 +1,7 @@
 <script lang="ts">
 import { onMount } from 'svelte';
 import { type AccessibilityPermissionStatus, Client, type Integration } from '$lib/client';
+import { isWindows, starterApp } from '$lib/platform';
 import AppIcon from '../components/AppIcon.svelte';
 import type { SectionId } from '../settings-data';
 
@@ -27,24 +28,24 @@ let hasRequestedAccessibility = false;
 let integrations: Integration[] = [];
 let integrationsError = '';
 let isLoadingIntegrations = true;
-let isEnablingTextEdit = false;
-let isLaunchingTextEdit = false;
+let isEnablingStarter = false;
+let isLaunchingStarter = false;
 let testDriveError = '';
 let isCompletingOnboarding = false;
 let onboardingError = '';
 
-$: textEditIntegration = integrations.find((item) => item.bundle_id === 'com.apple.TextEdit');
-$: isTextEditEnabled = textEditIntegration?.enabled === true;
+$: starterIntegration = integrations.find((item) => item.bundle_id === starterApp.bundleId);
+$: isStarterEnabled = starterIntegration?.enabled === true;
 
 $: setupSteps = buildSetupSteps(
 	accessibilityStatus,
 	isCheckingAccessibility,
 	isRequestingAccessibility,
 	hasRequestedAccessibility,
-	isTextEditEnabled,
+	isStarterEnabled,
 	isLoadingIntegrations,
-	isEnablingTextEdit,
-	isLaunchingTextEdit,
+	isEnablingStarter,
+	isLaunchingStarter,
 );
 $: requiredSetupSteps = setupSteps.filter((step) => step.required);
 $: setupCompletedCount = requiredSetupSteps.filter((step) => step.done).length;
@@ -71,42 +72,42 @@ async function loadIntegrations() {
 	}
 }
 
-async function enableTextEditForSetup() {
-	isEnablingTextEdit = true;
+async function enableStarterApp() {
+	isEnablingStarter = true;
 	integrationsError = '';
 
 	try {
-		if (textEditIntegration) {
-			await Client.setIntegrationEnabled('com.apple.TextEdit', true);
+		if (starterIntegration) {
+			await Client.setIntegrationEnabled(starterApp.bundleId, true);
 			integrations = integrations.map((integration) =>
-				integration.bundle_id === 'com.apple.TextEdit'
+				integration.bundle_id === starterApp.bundleId
 					? { ...integration, enabled: true }
 					: integration,
 			);
 		} else {
-			await Client.addIntegration('com.apple.TextEdit');
+			await Client.addIntegration(starterApp.bundleId);
 			integrations = [
 				...integrations,
-				{ bundle_id: 'com.apple.TextEdit', enabled: true, display_name: 'TextEdit' },
+				{ bundle_id: starterApp.bundleId, enabled: true, display_name: starterApp.name },
 			];
 		}
 	} catch (error) {
-		integrationsError = `Unable to enable TextEdit: ${error}`;
+		integrationsError = `Unable to enable ${starterApp.name}: ${error}`;
 	} finally {
-		isEnablingTextEdit = false;
+		isEnablingStarter = false;
 	}
 }
 
-async function launchTextEditForTestDrive() {
-	isLaunchingTextEdit = true;
+async function launchStarterApp() {
+	isLaunchingStarter = true;
 	testDriveError = '';
 
 	try {
-		await Client.launchApp('com.apple.TextEdit');
+		await Client.launchApp(starterApp.bundleId);
 	} catch (error) {
-		testDriveError = `Unable to launch TextEdit: ${error}`;
+		testDriveError = `Unable to launch ${starterApp.name}: ${error}`;
 	} finally {
-		isLaunchingTextEdit = false;
+		isLaunchingStarter = false;
 	}
 }
 
@@ -166,11 +167,13 @@ async function requestAccessibilityPermission() {
 
 function accessibilityDescription(status: AccessibilityPermissionStatus | null) {
 	if (status === 'Granted') {
-		return 'Harper can access text through the macOS Accessibility system.';
+		return isWindows
+			? 'Harper can read text from other apps through Windows UI Automation.'
+			: 'Harper can access text through the macOS Accessibility system.';
 	}
 
 	if (status === 'Unsupported') {
-		return 'Accessibility setup is only available on macOS right now.';
+		return 'Accessibility setup is not available on this platform yet.';
 	}
 
 	return 'Open system settings and grant Harper access to the Accessibility system.';
@@ -210,14 +213,14 @@ function buildSetupSteps(
 	currentIsCheckingAccessibility: boolean,
 	currentIsRequestingAccessibility: boolean,
 	currentHasRequestedAccessibility: boolean,
-	currentIsTextEditEnabled: boolean,
+	currentIsStarterEnabled: boolean,
 	currentIsLoadingIntegrations: boolean,
-	currentIsEnablingTextEdit: boolean,
-	currentIsLaunchingTextEdit: boolean,
+	currentIsEnablingStarter: boolean,
+	currentIsLaunchingStarter: boolean,
 ): SetupStep[] {
 	const accessibilityDone = currentAccessibilityStatus === 'Granted';
 	const accessibilityReady = accessibilityDone || currentAccessibilityStatus === 'Unsupported';
-	const integrationDone = currentIsTextEditEnabled;
+	const integrationDone = currentIsStarterEnabled;
 	const accessibilityActionDisabled =
 		currentIsCheckingAccessibility ||
 		currentIsRequestingAccessibility ||
@@ -227,7 +230,7 @@ function buildSetupSteps(
 	return [
 		{
 			id: 'accessibility',
-			title: 'Grant Accessibility permission',
+			title: isWindows ? 'Text access is ready' : 'Grant Accessibility permission',
 			desc: accessibilityDescription(currentAccessibilityStatus),
 			required: currentAccessibilityStatus !== 'Unsupported',
 			done: accessibilityDone,
@@ -245,26 +248,26 @@ function buildSetupSteps(
 		{
 			id: 'integration',
 			title: 'Pick an app to test',
-			desc: 'Start with TextEdit, then add more apps from Integrations when you are ready.',
+			desc: `Start with ${starterApp.name}, then add more apps from Integrations when you are ready.`,
 			required: true,
 			done: integrationDone,
 			locked: !accessibilityReady,
 			actionLabel: integrationDone ? 'Manage' : 'Browse apps',
 			actionVariant: 'default',
 			action: () => navigateToSection('integrations'),
-			actionDisabled: currentIsLoadingIntegrations || currentIsEnablingTextEdit,
+			actionDisabled: currentIsLoadingIntegrations || currentIsEnablingStarter,
 		},
 		{
 			id: 'test-drive',
 			title: 'Take a test drive',
-			desc: 'Open TextEdit, type "its not alot of fun", and watch Harper underline the mistakes.',
+			desc: `Open ${starterApp.name}, type "its not alot of fun", and watch Harper underline the mistakes.`,
 			required: false,
 			done: false,
 			locked: !accessibilityReady || !integrationDone,
-			actionLabel: currentIsLaunchingTextEdit ? 'Launching...' : 'Launch TextEdit',
+			actionLabel: currentIsLaunchingStarter ? 'Launching...' : `Launch ${starterApp.name}`,
 			actionVariant: 'primary',
-			action: launchTextEditForTestDrive,
-			actionDisabled: currentIsLaunchingTextEdit,
+			action: launchStarterApp,
+			actionDisabled: currentIsLaunchingStarter,
 		},
 	];
 }
@@ -297,10 +300,10 @@ function buildSetupSteps(
               <div>
                 {#if isCheckingAccessibility}
                   <strong>Checking Accessibility permission</strong>
-                  <p>Harper needs macOS Accessibility access before it can check other apps.</p>
+                  <p>{isWindows ? "Harper is checking Windows UI Automation access before it can check other apps." : "Harper needs macOS Accessibility access before it can check other apps."}</p>
                 {:else if accessibilityStatus === "Unsupported"}
                   <strong>Accessibility setup is unavailable</strong>
-                  <p>Harper Desktop app checking is currently only wired for macOS.</p>
+                  <p>Harper Desktop app checking is not available on this platform yet.</p>
                 {:else}
                   <strong>Harper is not checking anything yet</strong>
                   <p>Grant Accessibility permission so Harper can find text and surface suggestions.</p>
@@ -352,8 +355,8 @@ function buildSetupSteps(
                   <div class="detected-app">
                     <div class="app-tile" style="--app-tint: #b06a1b">A</div>
                     <div class="grow">
-                      <strong>Waiting for macOS</strong>
-                      <p>After granting access in System Settings, return here and recheck permission.</p>
+                      <strong>Waiting for permission</strong>
+                      <p>After granting access, return here and recheck permission.</p>
                     </div>
                   </div>
                 {/if}
@@ -362,7 +365,7 @@ function buildSetupSteps(
                   <div class="detected-app">
                     <div class="big-mark amber">!</div>
                     <div class="grow">
-                      <strong>TextEdit launch failed</strong>
+                      <strong>{starterApp.name} launch failed</strong>
                       <p>{testDriveError}</p>
                     </div>
                   </div>
@@ -378,29 +381,29 @@ function buildSetupSteps(
                   </div>
                 {:else if step.id === "integration" && accessibilityStatus === "Granted" && isLoadingIntegrations}
                   <div class="detected-app">
-                    <AppIcon bundleId="com.apple.TextEdit" name="TextEdit" />
+                    <AppIcon bundleId={starterApp.bundleId} name={starterApp.name} />
                     <div class="grow">
-                      <strong>Checking TextEdit</strong>
+                      <strong>Checking {starterApp.name}</strong>
                       <p>Loading integration state...</p>
                     </div>
                   </div>
-                {:else if step.id === "integration" && accessibilityStatus === "Granted" && isTextEditEnabled}
+                {:else if step.id === "integration" && accessibilityStatus === "Granted" && isStarterEnabled}
                   <div class="detected-app">
-                    <AppIcon bundleId="com.apple.TextEdit" name="TextEdit" />
+                    <AppIcon bundleId={starterApp.bundleId} name={starterApp.name} />
                     <div class="grow">
-                      <strong>TextEdit enabled</strong>
-                      <p>Harper is configured to check TextEdit.</p>
+                      <strong>{starterApp.name} enabled</strong>
+                      <p>Harper is configured to check {starterApp.name}.</p>
                     </div>
                   </div>
                 {:else if step.id === "integration" && accessibilityStatus === "Granted"}
                   <div class="detected-app">
-                    <AppIcon bundleId="com.apple.TextEdit" name="TextEdit" />
+                    <AppIcon bundleId={starterApp.bundleId} name={starterApp.name} />
                     <div class="grow">
-                      <strong>TextEdit detected</strong>
+                      <strong>{starterApp.name} detected</strong>
                       <p>A good starter app for trying Harper.</p>
                     </div>
-                    <button class="button primary" type="button" disabled={isEnablingTextEdit} on:click={enableTextEditForSetup}>
-                      {isEnablingTextEdit ? "Enabling..." : "Enable"}
+                    <button class="button primary" type="button" disabled={isEnablingStarter} on:click={enableStarterApp}>
+                      {isEnablingStarter ? "Enabling..." : "Enable"}
                     </button>
                   </div>
                 {/if}
@@ -419,6 +422,6 @@ function buildSetupSteps(
 
         <div class="note-strip">
           <strong>On-device by default.</strong>
-          <span>Your writing stays on this Mac in this demo surface.</span>
+          <span>Your writing stays on {isWindows ? "this PC" : "this Mac"} in this demo surface.</span>
         </div>
       </section>

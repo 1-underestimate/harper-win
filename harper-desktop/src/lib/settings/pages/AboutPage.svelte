@@ -2,6 +2,7 @@
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { onMount } from 'svelte';
 import { DesktopUpdater } from '$lib/DesktopUpdater';
+import { isWindows } from '$lib/platform';
 
 const SOURCE_URL = 'https://github.com/Automattic/harper';
 const ISSUE_URL = 'https://github.com/Automattic/harper/issues/new/choose';
@@ -23,7 +24,7 @@ async function loadCurrentVersion() {
 
 <section class="about">
         <div class="about-mark">H</div>
-        <h1>Harper for Mac</h1>
+        <h1>Harper for {isWindows ? "Windows" : "Mac"}</h1>
         <p class="muted">Version {currentVersion || 'unknown'}</p>
         <p>
           An open-source grammar checker that runs entirely on your device. No accounts, no
