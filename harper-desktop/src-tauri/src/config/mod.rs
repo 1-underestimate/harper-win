@@ -95,7 +95,14 @@ impl Config {
         let dictionary_path = Self::dictionary_path().ok_or(Error::ConfigDirUnavailable)?;
 
         fs::create_dir_all(folder_path)?;
-        fs::write(main_path, self.serialize_main()?)?;
+
+        // Written to a sibling file and renamed into place: concurrent saves (several Tauri
+        // commands can persist settings at once) interleaving plain `fs::write` calls once left a
+        // torn config.json behind, which then failed to parse on every later launch.
+        let staged_main_path = main_path.with_extension("json.tmp");
+        fs::write(&staged_main_path, self.serialize_main()?)?;
+        fs::rename(&staged_main_path, &main_path)?;
+
         save_dict(dictionary_path, &self.mutable_dictionary).await?;
 
         Ok(())
