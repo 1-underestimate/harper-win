@@ -23,11 +23,12 @@ jobs:
             artifact_paths: |
               src-tauri/target/release/bundle/deb
               src-tauri/target/release/bundle/rpm
-          # - platform: 'ubuntu-latest'
-          #   task: build-windows
-          #   artifact_name: windows-bundles
-          #   artifact_paths: |
-          #     src-tauri/target/release/bundle/nsis
+          - platform: 'windows-latest'
+            task: build-desktop-windows-unsigned
+            artifact_name: windows-bundles
+            artifact_paths: |
+              src-tauri/target/release/bundle/nsis
+              src-tauri/target/release/bundle/msi
           - platform: 'macos-latest'
             task: build-macos
             artifact_name: macos-bundles
@@ -54,8 +55,6 @@ jobs:
         run: sudo apt update && sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev nsis lld llvm -y
       - name: Install `wasm-pack`
         run: cargo binstall wasm-pack --force --no-confirm
-      - name: Install `cargo xwin`
-        run: cargo binstall cargo-xwin --force --no-confirm
       - name: Install `cargo tauri`
         run: cargo binstall tauri-cli --force --no-confirm
       - name: Install `cargo hack`

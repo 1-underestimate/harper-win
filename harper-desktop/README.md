@@ -36,3 +36,13 @@ To build Linux bundles, run:
 ```bash
 just build-desktop-linux
 ```
+
+On Windows, install Visual Studio Build Tools 2022 with the "Desktop development with C++" workload (MSVC + Windows SDK) and the WebView2 runtime (preinstalled on Windows 11). Then, to build NSIS and MSI bundles, run:
+
+```bash
+just build-desktop-windows
+```
+
+System-wide checking uses UI Automation on Windows and the macOS Accessibility API on macOS; unlike macOS, Windows needs no permission grant.
+
+See [WINDOWS.md](./WINDOWS.md) for how the Windows port works (UI Automation broker, DirectComposition overlay) and its current limitations.
