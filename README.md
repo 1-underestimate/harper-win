@@ -1,67 +1,95 @@
 <div id="header" align="center">
     <img src="logo.svg" width="400px" />
-    <h1>Harper</h1>
+    <h1>Harper for Windows</h1>
 </div>
 
-[![Harper Binaries](https://github.com/automattic/harper/actions/workflows/binaries.yml/badge.svg)](https://github.com/automattic/harper/actions/workflows/binaries.yml)
-[![Website](https://github.com/automattic/harper/actions/workflows/build_web.yml/badge.svg)](https://github.com/automattic/harper/actions/workflows/build_web.yml)
-[![Checks](https://github.com/automattic/harper/actions/workflows/just_checks.yml/badge.svg)](https://github.com/automattic/harper/actions/workflows/just_checks.yml)
-[![Crates.io](https://img.shields.io/crates/v/harper-ls)](https://crates.io/crates/harper-ls)
-![NPM Version](https://img.shields.io/npm/v/harper.js)
-![Downloads](https://img.shields.io/github/downloads/automattic/harper/total?label=Binary+Downloads)
-![Obsidian Plugin Downloads](https://img.shields.io/github/downloads/automattic/harper-obsidian-plugin/total?label=Obsidian+Plugin+Downloads)
+A Windows port of [Harper Desktop](https://github.com/Automattic/harper) — the private, offline
+English grammar checker. Harper runs entirely on your machine: no accounts, no telemetry, nothing
+leaves your PC.
 
-Harper is an English grammar checker designed to be _just right._
-I created it after years of dealing with the shortcomings of the competition.
+Upstream ships macOS and Linux builds of the desktop app. On Windows the app compiled but the
+system-wide checker did nothing, because the OS integration layer only had a macOS implementation.
+This fork adds the Windows one.
 
-Grammarly was too expensive and too overbearing.
-Its suggestions lacked context, and were often just plain _wrong_.
-Not to mention: it's a privacy nightmare.
-Everything you write with Grammarly is sent to their servers.
-Their privacy policy claims they don't sell the data, but that doesn't mean they don't use it to train large language models and god knows what else.
-Not only that, but the round-trip-time of the network request makes revising your work all the more tedious.
+## What you get
 
-LanguageTool is great, if you have gigabytes of RAM to spare and are willing to download the ~16GB n-gram dataset.
-Besides the memory requirements, I found LanguageTool too slow: it would take several seconds to lint even a moderate-size document.
+- **A tray app.** Harper sits in the notification area with a status stripe showing whether the
+  checker is running. Right-click for the editor, settings, or to toggle the service.
+- **Grammar checking inside other apps.** Type in Notepad, Edge, Chrome, Slack, or Discord and
+  Harper underlines problems in place. Click an underline for the suggestion card; accept it and
+  the text is fixed where you're writing, with the app's own undo history intact.
+- **A settings window.** Pick which applications Harper watches, manage your dictionary, choose a
+  dialect, and turn individual rules on or off.
+- **A Markdown editor** with Harper built in.
+- **No permission prompt.** macOS makes you grant Accessibility access; Windows UI Automation needs
+  nothing, so the checker starts working immediately.
 
-That's why I created Harper: it is the grammar checker that fits my needs.
-Not only does it take milliseconds to lint a document, take less than 1/50th of LanguageTool's memory footprint,
-but it is also completely private.
+## Install
 
-Harper is even small enough to load via [WebAssembly.](https://writewithharper.com)
+Grab the installer from [Releases](../../releases) and run it. Windows 10/11 x64.
 
-## Language Support
+Windows SmartScreen will warn about an unrecognized publisher — the build isn't code-signed.
+Choose "More info" → "Run anyway".
 
-Harper currently only supports English, but the core is extensible to support other languages, so we welcome contributions that allow for other language support.
+## Building from source
 
-## Performance Issues
+Prerequisites:
 
-We consider long lint times bugs.
-If you encounter any significant performance issues, please create an issue on the topic.
+- Visual Studio Build Tools 2022 with the **Desktop development with C++** workload (MSVC + Windows SDK)
+- Rust (the repo's `rust-toolchain.toml` picks the channel)
+- Node + [pnpm](https://pnpm.io/), [`just`](https://github.com/casey/just), [`wasm-pack`](https://rustwasm.github.io/wasm-pack/)
+- WebView2 runtime (preinstalled on Windows 11)
 
-If you find a fix to any performance issue, we would appreciate the contribution.
-Just please make sure to read [our contribution guidelines first.](https://writewithharper.com/docs/contributors/introduction)
+```bash
+just dev-desktop              # development app with live reload
+just build-desktop-windows    # NSIS + MSI installers into target/release/bundle/
+```
 
-## Links
+A debug `harper-desktop.exe` launched directly expects the Vite dev server from `just dev-desktop`;
+without it the settings window stays blank. Release builds embed the frontend.
 
-- [Frequently Asked Questions](https://writewithharper.com/#faqs)
-- [Obsidian Documentation](https://writewithharper.com/docs/integrations/obsidian)
-- [`harper-ls` Documentation](https://writewithharper.com/docs/integrations/language-server)
-- Supported Editors' Documentation
-  - [Visual Studio Code](https://writewithharper.com/docs/integrations/visual-studio-code)
-  - [Neovim](https://writewithharper.com/docs/integrations/neovim)
-  - [Helix](https://writewithharper.com/docs/integrations/helix)
-  - [Emacs](https://writewithharper.com/docs/integrations/emacs)
-  - [Zed](https://writewithharper.com/docs/integrations/zed)
-- [`harper.js` Documentation](https://writewithharper.com/docs/harperjs/introduction)
-- [Official Discord Server](https://discord.com/invite/JBqcAaKrzQ)
+## How the port works
 
-## Huge Thanks
+See **[harper-desktop/WINDOWS.md](./harper-desktop/WINDOWS.md)** for the details. The short version:
 
-This project would not be possible without the hard work from those who [contribute](https://writewithharper.com/docs/contributors/introduction).
+| Concern | macOS | Windows (this fork) |
+|---|---|---|
+| Reading other apps' text | Accessibility API | UI Automation (`windows_broker/`) |
+| App identity | bundle ID (`com.apple.TextEdit`) | executable name (`notepad.exe`) |
+| Transparent overlay | wgpu surface from the window | wgpu surface from a DirectComposition visual (`highlighter/dcomp.rs`) |
+| Applying a suggestion | `AXUIElement::set_value` | `TextRange::Select` + `SendInput`, `ValuePattern` fallback |
+| Permission | user must grant Accessibility | none required |
 
-<a href="https://github.com/automattic/harper/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=automattic/harper" />
-</a>
+Two findings worth calling out, both measured rather than assumed:
 
-Harper's logo was designed by [Lukas Werner](https://lukaswerner.com/).
+- A wgpu surface created from a plain `HWND` reports **`alpha_modes=[Opaque]` on every backend**
+  (Vulkan, DX12, GL). Forcing a different backend does not give you a transparent overlay;
+  DirectComposition does.
+- UI Automation's `TextUnit_Character` doesn't agree with Rust's `char` indices, and providers
+  disagree with each other about `\r\n`. The broker computes candidate offsets and verifies each by
+  reading the range's text back, so a mismatch drops the highlight instead of underlining the wrong
+  word.
+
+## Relationship to upstream
+
+This is a fork of [Automattic/harper](https://github.com/Automattic/harper) (Apache 2.0). All the
+grammar engine, rules, and dictionary work is theirs — see [README-upstream.md](./README-upstream.md)
+for the original project's documentation, and the upstream repository for issues and contributions
+to Harper itself.
+
+Changes here are confined to `harper-desktop/`, plus build recipes and CI. Nothing in the macOS or
+Linux paths was modified; every Windows-specific line is behind a `#[cfg]`.
+
+## Known limitations
+
+- Applications running elevated (as administrator) can't be read without a signed `uiAccess` manifest.
+- Store/MSIX apps without an execution alias don't appear in the app picker; typing the executable
+  name manually still works.
+- A lint that wraps across lines is underlined on its first line only.
+- Multi-monitor setups assume the primary monitor's origin for overlay coordinates (matching current
+  macOS behavior).
+- The installer is unsigned.
+
+## License
+
+Apache 2.0, inherited from upstream. See [LICENSE](./LICENSE).
