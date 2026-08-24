@@ -1,7 +1,12 @@
 <script lang="ts">
+import { isWindows } from '$lib/platform';
+
+// The primary modifier differs per platform; everything here is preview-only either way.
+const cmd = isWindows ? 'Win' : 'Cmd';
+
 const shortcutItems = [
-	{ id: 'show-menu', label: 'Show Harper menu', keys: ['Shift', 'Cmd', 'H'] },
-	{ id: 'quick-review', label: 'Open quick review', keys: ['Ctrl', 'Cmd', 'Space'] },
+	{ id: 'show-menu', label: 'Show Harper menu', keys: ['Shift', cmd, 'H'] },
+	{ id: 'quick-review', label: 'Open quick review', keys: ['Ctrl', cmd, 'Space'] },
 	{ id: 'accept-last', label: 'Apply last suggestion', keys: ['Ctrl', 'E'] },
 	{ id: 'dismiss-last', label: 'Dismiss last suggestion', keys: ['Ctrl', 'D'] },
 	{ id: 'toggle-pause', label: 'Pause or resume checking', keys: ['Ctrl', 'Shift', 'P'] },
@@ -17,7 +22,7 @@ let activationKey = 'off';
         <div class="stanza">
           <div class="eyebrow">Keyboard Shortcuts</div>
           <p class="section-copy">
-            Global shortcuts work from anywhere on macOS. Click a shortcut to preview recording.
+            Global shortcuts work from anywhere on {isWindows ? 'Windows' : 'macOS'}. Click a shortcut to preview recording.
           </p>
 
           <div class="shortcut-list">
@@ -72,7 +77,7 @@ let activationKey = 'off';
               bind:value={activationKey}
             >
               <option value="off">Off</option>
-              <option value="option">Option</option>
+              <option value="option">{isWindows ? 'Alt' : 'Option'}</option>
               <option value="control">Control</option>
               <option value="shift">Shift</option>
             </select>
