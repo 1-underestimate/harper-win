@@ -1,15 +1,21 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+#[cfg(not(target_os = "windows"))]
 use egui_wgpu::winit::Painter;
+#[cfg(not(target_os = "windows"))]
 use egui_wgpu::{RendererOptions, WgpuConfiguration, WgpuSetup};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::monitor::MonitorHandle;
+#[cfg(target_os = "windows")]
+use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{Window as WinitWindow, WindowButtons, WindowId, WindowLevel};
 
 use super::Error;
+#[cfg(target_os = "windows")]
+use super::dcomp;
 use super::render_state::RenderState;
 
 /// A transparent click-through overlay window for one monitor.
@@ -17,10 +23,17 @@ use super::render_state::RenderState;
 /// `Window` owns the native winit window plus egui/wgpu integration required to render into it. It
 /// deliberately does not own highlighter drawing decisions; those are supplied by `RenderState`
 /// during each redraw.
+///
+/// Windows renders through [`dcomp::Renderer`] instead of `egui_wgpu`'s `Painter`, because a
+/// surface created from a plain HWND cannot do per-pixel alpha there; see the `dcomp` module docs.
 pub struct Window {
     inner: Arc<WinitWindow>,
     egui_state: egui_winit::State,
+    #[cfg(target_os = "windows")]
+    renderer: dcomp::Renderer,
+    #[cfg(not(target_os = "windows"))]
     painter: Painter,
+    #[cfg(not(target_os = "windows"))]
     viewport_id: egui::ViewportId,
 }
 
@@ -32,20 +45,33 @@ impl Window {
     ) -> Result<Self, Error> {
         let position = monitor.position();
         let size = monitor.size();
-        let window = Arc::new(
-            event_loop.create_window(
-                WinitWindow::default_attributes()
-                    .with_title("Harper")
-                    .with_inner_size(size)
-                    .with_position(position)
-                    .with_resizable(false)
-                    .with_enabled_buttons(WindowButtons::empty())
-                    .with_decorations(false)
-                    .with_transparent(true)
-                    .with_window_level(WindowLevel::AlwaysOnTop)
-                    .with_active(false),
-            )?,
-        );
+        #[allow(unused_mut)]
+        let mut attributes = WinitWindow::default_attributes()
+            .with_title("Harper")
+            .with_inner_size(size)
+            .with_position(position)
+            .with_resizable(false)
+            .with_enabled_buttons(WindowButtons::empty())
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_active(false);
+
+        #[cfg(target_os = "windows")]
+        {
+            // Without a taskbar opt-out, Windows gives each per-monitor overlay its own taskbar
+            // button, so an N-monitor setup clutters the taskbar with N buttons for windows the
+            // user never interacts with directly.
+            attributes = attributes.with_skip_taskbar(true);
+
+            // `WS_EX_NOREDIRECTIONBITMAP`. The overlay's pixels reach the screen through a
+            // DirectComposition visual composed over this window, so the window's own redirection
+            // surface is never drawn into — and if it exists, its uninitialised contents show
+            // through as an opaque rectangle underneath the composed output.
+            attributes = attributes.with_no_redirection_bitmap(true);
+        }
+
+        let window = Arc::new(event_loop.create_window(attributes)?);
 
         window.set_outer_position(PhysicalPosition::new(position.x, position.y));
         let _ = window.request_inner_size(PhysicalSize::new(size.width, size.height));
@@ -61,25 +87,42 @@ impl Window {
             None,
         );
 
-        let mut painter = Painter::new(
-            context,
-            WgpuConfiguration {
-                wgpu_setup: WgpuSetup::from_display_handle(event_loop.owned_display_handle()),
-                ..Default::default()
-            },
-            true,
-            RendererOptions::default(),
-        )
-        .await;
-        painter
-            .set_window(viewport_id, Some(window.clone()))
-            .await?;
+        #[cfg(target_os = "windows")]
+        let renderer = {
+            // `context` is unused on this path: `dcomp::Renderer` is handed tessellated output
+            // each frame rather than owning an egui context the way `Painter` does.
+            let _ = context;
+            dcomp::Renderer::new(event_loop, &window).await?
+        };
+
+        #[cfg(not(target_os = "windows"))]
+        let painter = {
+            let mut painter = Painter::new(
+                context,
+                WgpuConfiguration {
+                    wgpu_setup: WgpuSetup::from_display_handle(event_loop.owned_display_handle()),
+                    ..Default::default()
+                },
+                true,
+                RendererOptions::default(),
+            )
+            .await;
+            painter
+                .set_window(viewport_id, Some(window.clone()))
+                .await?;
+            painter
+        };
+
         window.request_redraw();
 
         Ok(Self {
             inner: window,
             egui_state,
+            #[cfg(target_os = "windows")]
+            renderer,
+            #[cfg(not(target_os = "windows"))]
             painter,
+            #[cfg(not(target_os = "windows"))]
             viewport_id,
         })
     }
@@ -114,8 +157,13 @@ impl Window {
             && let (Some(width), Some(height)) =
                 (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
         {
+            #[cfg(target_os = "windows")]
+            self.renderer.resize(width, height);
+
+            #[cfg(not(target_os = "windows"))]
             self.painter
                 .on_window_resized(self.viewport_id, width, height);
+
             self.inner.request_redraw();
         }
     }
@@ -131,6 +179,15 @@ impl Window {
             .handle_platform_output(&self.inner, output.platform_output);
 
         let clipped_primitives = context.tessellate(output.shapes, output.pixels_per_point);
+
+        #[cfg(target_os = "windows")]
+        self.renderer.render(
+            output.pixels_per_point,
+            &clipped_primitives,
+            &output.textures_delta,
+        );
+
+        #[cfg(not(target_os = "windows"))]
         self.painter.paint_and_update_textures(
             self.viewport_id,
             output.pixels_per_point,

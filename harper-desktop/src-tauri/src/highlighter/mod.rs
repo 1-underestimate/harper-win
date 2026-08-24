@@ -1,3 +1,5 @@
+#[cfg(target_os = "windows")]
+mod dcomp;
 mod error;
 mod render_state;
 mod window;
