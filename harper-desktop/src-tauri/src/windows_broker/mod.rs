@@ -248,6 +248,13 @@ impl UiaReader {
         integrations: &Arc<Mutex<Vec<Integration>>>,
         lint_text: &mut dyn FnMut(&str) -> BTreeMap<String, Vec<Lint>>,
     ) -> Vec<ActionableLint> {
+        // A full-screen game, video, or presentation is not a writing surface. Skip both the
+        // highlights and the cross-process UIA polling entirely so Harper never costs frames or
+        // draws over full-screen content.
+        if session_is_fullscreen_or_busy() {
+            return self.clear();
+        }
+
         if self
             .snapshot
             .as_ref()
@@ -436,6 +443,26 @@ impl UiaReader {
         }
 
         now.duration_since(state.last_changed_at) < WINDOW_MOVEMENT_SETTLE
+    }
+}
+
+/// Whether Windows reports the foreground session as full-screen or busy.
+///
+/// `QUNS_BUSY` covers full-screen windows generally (an F11 browser video), while the D3D and
+/// presentation states cover games and slide shows specifically.
+fn session_is_fullscreen_or_busy() -> bool {
+    use windows::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        SHQueryUserNotificationState,
+    };
+
+    match unsafe { SHQueryUserNotificationState() } {
+        Ok(state) => {
+            state == QUNS_BUSY
+                || state == QUNS_PRESENTATION_MODE
+                || state == QUNS_RUNNING_D3D_FULL_SCREEN
+        }
+        Err(_) => false,
     }
 }
 

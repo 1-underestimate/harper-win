@@ -56,9 +56,13 @@ window's unused redirection surface can't show through) and skips the taskbar.
 - **App catalog.** The integrations picker enumerates Start Menu shortcuts (`.lnk` → `IShellLinkW`)
   and merges in a curated list so Store-delivered apps with execution aliases (Windows 11 Notepad)
   are still offered. Icons come from `ExtractIconExW` → GDI → PNG.
-- **Tray.** The macOS template glyph is black-on-transparent and would vanish against the
-  (default-dark) taskbar, so Windows uses the colored logo, with the same running/stopped status
-  stripe.
+- **Tray.** The icon follows the taskbar theme: the template glyph on a light taskbar, the colored
+  logo on a dark one, with the same running/stopped status stripe. Theme changes apply live.
+- **Full-screen awareness.** When Windows reports the foreground session as a full-screen game,
+  video, or presentation (`SHQueryUserNotificationState`), the highlighter stops polling and drawing
+  entirely, so Harper never costs frames or draws over full-screen content.
+- **Global shortcut.** `Ctrl+Shift+P` pauses or resumes system-wide checking from anywhere; the
+  tray stripe reflects the state.
 - **Config writes are atomic** (write to a sibling file, rename into place), because concurrent
   saves interleaving plain writes can leave a torn `config.json` that fails to parse on every later
   launch.

@@ -4,6 +4,9 @@ import { isWindows } from '$lib/platform';
 // The primary modifier differs per platform; everything here is preview-only either way.
 const cmd = isWindows ? 'Win' : 'Cmd';
 
+// Ctrl+Shift+P is registered as a real global shortcut on Windows; the rest is preview-only.
+const wiredIds = new Set(isWindows ? ['toggle-pause'] : []);
+
 const shortcutItems = [
 	{ id: 'show-menu', label: 'Show Harper menu', keys: ['Shift', cmd, 'H'] },
 	{ id: 'quick-review', label: 'Open quick review', keys: ['Ctrl', cmd, 'Space'] },
@@ -27,7 +30,12 @@ let activationKey = 'off';
 
           <div class="shortcut-list">
             {#each shortcutItems as item}
-              <button class="shortcut-row" type="button" disabled title="Not wired yet">
+              <button
+                class="shortcut-row"
+                type="button"
+                disabled
+                title={wiredIds.has(item.id) ? 'Active' : 'Not wired yet'}
+              >
                 <span>{item.label}</span>
                 {#if item.keys.length > 0}
                   <span class="kbd-group">

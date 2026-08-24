@@ -21,6 +21,9 @@ This fork adds the Windows one.
 - **A settings window.** Pick which applications Harper watches, manage your dictionary, choose a
   dialect, and turn individual rules on or off.
 - **A Markdown editor** with Harper built in.
+- **Well-behaved when you're not writing.** Checking pauses automatically during full-screen games,
+  videos, and presentations, and `Ctrl+Shift+P` toggles it from anywhere. The tray icon follows
+  your taskbar theme.
 - **No permission prompt.** macOS makes you grant Accessibility access; Windows UI Automation needs
   nothing, so the checker starts working immediately.
 

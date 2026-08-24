@@ -88,12 +88,18 @@ fn service_status_color(is_running: bool) -> [u8; 4] {
 }
 
 pub fn menu_bar_icon(is_running: bool) -> tauri::Result<Image<'static>> {
-    // macOS renders the template glyph itself; on Windows that same glyph is black-on-transparent,
-    // which disappears against the (default-dark) taskbar, so use the colored logo there instead.
+    // macOS renders the template glyph itself. On Windows the taskbar theme decides: the same
+    // black-on-transparent glyph looks native on a light taskbar but disappears on a dark one,
+    // where the colored logo is used instead. The caller refreshes this icon on a short interval,
+    // so a theme change is picked up without a restart.
     #[cfg(not(windows))]
     let icon_bytes: &[u8] = include_bytes!("../icons/menu-bar-icon.png");
     #[cfg(windows)]
-    let icon_bytes: &[u8] = include_bytes!("../icons/32x32.png");
+    let icon_bytes: &[u8] = if taskbar_uses_light_theme() {
+        include_bytes!("../icons/menu-bar-icon.png")
+    } else {
+        include_bytes!("../icons/32x32.png")
+    };
 
     let icon = Image::from_bytes(icon_bytes)?;
     let width = icon.width();
@@ -103,6 +109,31 @@ pub fn menu_bar_icon(is_running: bool) -> tauri::Result<Image<'static>> {
     draw_status_line(&mut rgba, width, height, service_status_color(is_running));
 
     Ok(Image::new_owned(rgba, width, height))
+}
+
+/// Whether the Windows taskbar is using the light theme.
+#[cfg(windows)]
+fn taskbar_uses_light_theme() -> bool {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+
+    let mut value: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut core::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+
+    status == ERROR_SUCCESS && value == 1
 }
 
 fn draw_status_line(rgba: &mut [u8], width: u32, height: u32, color: [u8; 4]) {

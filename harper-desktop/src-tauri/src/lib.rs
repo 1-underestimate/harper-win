@@ -176,6 +176,29 @@ pub fn run_tauri() {
             app.handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
 
+            // Ctrl+Shift+P pauses or resumes system-wide checking from anywhere; the tray
+            // stripe is the visual feedback. Windows-only until the macOS side wants it too.
+            #[cfg(windows)]
+            {
+                use tauri_plugin_global_shortcut::{
+                    Builder as GlobalShortcutBuilder, ShortcutState,
+                };
+
+                app.handle().plugin(
+                    GlobalShortcutBuilder::new()
+                        .with_shortcuts(["ctrl+shift+p"])?
+                        .with_handler(|app, _shortcut, event| {
+                            if event.state == ShortcutState::Pressed {
+                                let service: tauri::State<HighlighterService> = app.state();
+                                let _ = service.toggle().inspect_err(|err| {
+                                    error!("Could not toggle highlighter from shortcut: {err}")
+                                });
+                            }
+                        })
+                        .build(),
+                )?;
+            }
+
             set_up_tray_menu(app.handle())?;
             warm_app_search_cache(app.handle().clone());
 
