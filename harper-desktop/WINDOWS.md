@@ -61,8 +61,11 @@ window's unused redirection surface can't show through) and skips the taskbar.
 - **Full-screen awareness.** When Windows reports the foreground session as a full-screen game,
   video, or presentation (`SHQueryUserNotificationState`), the highlighter stops polling and drawing
   entirely, so Harper never costs frames or draws over full-screen content.
-- **Global shortcut.** `Ctrl+Shift+P` pauses or resumes system-wide checking from anywhere; the
-  tray stripe reflects the state.
+- **Global shortcuts.** `Ctrl+Shift+P` pauses or resumes system-wide checking from anywhere; the
+  tray stripe reflects the state. `Ctrl+Shift+H` toggles the problems panel.
+- **Problems panel.** A dockable dark sidebar (right edge of whichever monitor you are writing on)
+  listing every current lint in document order, with one-click fixes, Ignore, and Add-to-dictionary
+  -- the same action path the suggestion card uses. Clicking a row opens that lint's card in place.
 - **Config writes are atomic** (write to a sibling file, rename into place), because concurrent
   saves interleaving plain writes can leave a torn `config.json` that fails to parse on every later
   launch.

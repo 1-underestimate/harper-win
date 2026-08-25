@@ -5,7 +5,7 @@ import { isWindows } from '$lib/platform';
 const cmd = isWindows ? 'Win' : 'Cmd';
 
 // Ctrl+Shift+P is registered as a real global shortcut on Windows; the rest is preview-only.
-const wiredIds = new Set(isWindows ? ['toggle-pause'] : []);
+const wiredIds = new Set(isWindows ? ['toggle-pause', 'problems-panel'] : []);
 
 const shortcutItems = [
 	{ id: 'show-menu', label: 'Show Harper menu', keys: ['Shift', cmd, 'H'] },
@@ -13,6 +13,7 @@ const shortcutItems = [
 	{ id: 'accept-last', label: 'Apply last suggestion', keys: ['Ctrl', 'E'] },
 	{ id: 'dismiss-last', label: 'Dismiss last suggestion', keys: ['Ctrl', 'D'] },
 	{ id: 'toggle-pause', label: 'Pause or resume checking', keys: ['Ctrl', 'Shift', 'P'] },
+	{ id: 'problems-panel', label: 'Show or hide the problems panel', keys: ['Ctrl', 'Shift', 'H'] },
 	{ id: 'add-word', label: 'Add word to dictionary', keys: ['Ctrl', 'Shift', 'A'] },
 	{ id: 'next-suggestion', label: 'Jump to next suggestion', keys: [] },
 ];

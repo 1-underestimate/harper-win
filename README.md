@@ -21,6 +21,8 @@ This fork adds the Windows one.
 - **A settings window.** Pick which applications Harper watches, manage your dictionary, choose a
   dialect, and turn individual rules on or off.
 - **A Markdown editor** with Harper built in.
+- **A problems panel.** `Ctrl+Shift+H` docks a sidebar listing every issue in the app you're
+  writing in -- Grammarly-style -- with one-click fixes; clicking a row jumps to that spot.
 - **Well-behaved when you're not writing.** Checking pauses automatically during full-screen games,
   videos, and presentations, and `Ctrl+Shift+P` toggles it from anywhere. The tray icon follows
   your taskbar theme.

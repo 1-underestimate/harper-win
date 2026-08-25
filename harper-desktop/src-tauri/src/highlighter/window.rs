@@ -18,6 +18,15 @@ use super::Error;
 use super::dcomp;
 use super::render_state::RenderState;
 
+/// What a highlighter window is for, which decides how it is created and what it draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowKind {
+    /// The per-monitor transparent click-through overlay that draws highlights and the card.
+    Overlay,
+    /// The dockable problems panel: a normal interactive window listing every current lint.
+    Panel,
+}
+
 /// A transparent click-through overlay window for one monitor.
 ///
 /// `Window` owns the native winit window plus egui/wgpu integration required to render into it. It
@@ -29,6 +38,7 @@ use super::render_state::RenderState;
 pub struct Window {
     inner: Arc<WinitWindow>,
     egui_state: egui_winit::State,
+    kind: WindowKind,
     /// This window's top-left corner in global logical coordinates, handed to `RenderState` so
     /// global-space lint rectangles paint in the right place on non-primary monitors.
     view_origin: egui::Vec2,
@@ -45,6 +55,15 @@ impl Window {
         event_loop: &ActiveEventLoop,
         monitor: MonitorHandle,
         context: egui::Context,
+    ) -> Result<Self, Error> {
+        Self::new_with_kind(event_loop, monitor, context, WindowKind::Overlay).await
+    }
+
+    pub async fn new_with_kind(
+        event_loop: &ActiveEventLoop,
+        monitor: MonitorHandle,
+        context: egui::Context,
+        kind: WindowKind,
     ) -> Result<Self, Error> {
         let position = monitor.position();
         let size = monitor.size();
@@ -81,7 +100,13 @@ impl Window {
 
         window.set_outer_position(PhysicalPosition::new(position.x, position.y));
         let _ = window.request_inner_size(PhysicalSize::new(size.width, size.height));
-        window.set_cursor_hittest(false)?;
+
+        // Only the click-through overlay wants hit-testing disabled; the panel is a normal
+        // interactive window and must keep receiving pointer input.
+        if kind == WindowKind::Overlay {
+            window.set_cursor_hittest(false)?;
+        }
+
         let viewport_id = egui::ViewportId::from_hash_of(window.id());
 
         let egui_state = egui_winit::State::new(
@@ -124,6 +149,7 @@ impl Window {
         Ok(Self {
             inner: window,
             egui_state,
+            kind,
             view_origin,
             #[cfg(target_os = "windows")]
             renderer,
@@ -136,6 +162,10 @@ impl Window {
 
     pub fn id(&self) -> WindowId {
         self.inner.id()
+    }
+
+    pub fn kind(&self) -> WindowKind {
+        self.kind
     }
 
     pub fn request_redraw(&self) {
@@ -151,6 +181,19 @@ impl Window {
         self.inner.set_cursor_hittest(enabled)?;
 
         Ok(())
+    }
+
+    /// Shows or hides the native window, used to open/close the problems panel without tearing
+    /// down its GPU resources.
+    pub fn set_visible(&self, visible: bool) {
+        self.inner.set_visible(visible);
+    }
+
+    /// Repositions and resizes the window in one call, used to dock the problems panel to a
+    /// monitor edge.
+    pub fn set_placement(&self, position: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
+        self.inner.set_outer_position(position);
+        let _ = self.inner.request_inner_size(size);
     }
 
     pub fn handle_event(&mut self, event: &WindowEvent) {
@@ -180,8 +223,14 @@ impl Window {
 
         let context = self.egui_state.egui_ctx().clone();
         let input = self.egui_state.take_egui_input(&self.inner);
-        let output = context.run_ui(input, |ui| {
-            render_state.render(ui);
+        let kind = self.kind;
+        let output = context.run_ui(input, |ui| match kind {
+            WindowKind::Overlay => render_state.render(ui),
+            // Distinct id namespace: the panel shares one egui context with the overlays, and
+            // without this its auto-generated widget ids would collide with the card's.
+            WindowKind::Panel => {
+                ui.push_id("problems-panel", |ui| render_state.render_problems(ui));
+            }
         });
 
         self.egui_state

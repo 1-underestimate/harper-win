@@ -1,6 +1,6 @@
 [package]
 name = "harper-desktop"
-version = "2.8.1"
+version = "2.8.2"
 description = "The language checker for developers."
 edition = "2024"
 publish = false
@@ -85,6 +85,7 @@ windows = { version = "0.62", features = [
 ] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 tauri-plugin-global-shortcut = "2"
+global-hotkey = "0.8"
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-autostart = "2.5.1"

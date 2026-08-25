@@ -16,6 +16,26 @@ const CARD_OFFSET_Y: f32 = 8.0;
 const HEADER_HEIGHT: f32 = 46.0;
 const FOOTER_HEIGHT: f32 = 43.0;
 
+/// Longest a suggestion button label is allowed to get before panel rows are truncated.
+const SUGGESTION_LABEL_MAX_CHARS: usize = 40;
+
+/// Most suggestion buttons a single panel row shows; extra suggestions are still reachable from the
+/// card, which has room for the full list.
+const PANEL_MAX_SUGGESTIONS: usize = 3;
+
+/// Dark palette for the problems panel. The panel sits in its own always-visible window (unlike the
+/// card, which only appears over whatever the user is looking at), so it uses a dark theme instead
+/// of the card's light one, while keeping the same corner radii, spacing, and per-lint-kind accent
+/// colors documented on `render_lint_card`.
+const PANEL_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x1e, 0x24);
+const PANEL_HEADER_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x15, 0x16, 0x1b);
+const PANEL_BORDER: egui::Color32 =
+    egui::Color32::from_rgba_unmultiplied_const(0xff, 0xff, 0xff, 18);
+const PANEL_ROW_DIVIDER: egui::Color32 =
+    egui::Color32::from_rgba_unmultiplied_const(0xff, 0xff, 0xff, 10);
+const PANEL_TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(0xf3, 0xf4, 0xf6);
+const PANEL_TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(0x9c, 0xa3, 0xaf);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
     Lint(usize),
@@ -29,6 +49,16 @@ enum LintCardAction {
     IgnoreLint,
     AddToDictionary,
     DisableRule,
+}
+
+/// A snapshot of one lint's display data for a single problems-panel frame.
+///
+/// The panel gathers these from `self.rects` before drawing so the row-rendering closures never
+/// need to borrow `RenderState` -- see `render_problems`.
+struct PanelRow {
+    index: usize,
+    rule_name: String,
+    lint: Lint,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -80,6 +110,13 @@ pub struct RenderState {
     /// subtracts this origin. Without it, a secondary monitor's window draws every highlight
     /// shifted by its own position -- onto the wrong monitor.
     view_origin: egui::Vec2,
+
+    /// Set when the problems panel's own close button is clicked.
+    ///
+    /// The panel is a plain egui window with no native chrome; it has no other way to ask the
+    /// window manager to hide it, so it raises this flag and lets `take_panel_close_request` poll
+    /// it instead of reaching into window plumbing it doesn't own.
+    panel_close_requested: bool,
 }
 
 impl RenderState {
@@ -99,6 +136,7 @@ impl RenderState {
             add_to_dictionary,
             disable_rule,
             view_origin: egui::Vec2::ZERO,
+            panel_close_requested: false,
         };
         state.set_rects(rects);
         state
@@ -124,6 +162,84 @@ impl RenderState {
     /// disappeared after the latest accessibility read.
     pub fn set_highlighted_lint(&mut self, highlighted_lint: Option<usize>) {
         self.highlighted_lint = highlighted_lint.filter(|index| *index < self.rects.len());
+    }
+
+    /// Returns whether the panel's close button was clicked since the last call, clearing the flag.
+    ///
+    /// The panel has no native window chrome of its own; the window manager polls this each frame
+    /// to decide whether to hide the panel window.
+    pub fn take_panel_close_request(&mut self) -> bool {
+        std::mem::take(&mut self.panel_close_requested)
+    }
+
+    /// Renders the problems panel: every current lint as an actionable list.
+    ///
+    /// The panel window calls this instead of [`Self::render`]; both views share the same lint
+    /// data and the same action callbacks. All rows are gathered from `self.rects` up front so the
+    /// closures that draw them never need to borrow `self` -- clicks are recorded into locals and
+    /// applied through `execute_action` only after layout finishes.
+    pub fn render_problems(&mut self, ui: &mut egui::Ui) {
+        let mut order: Vec<usize> = (0..self.rects.len()).collect();
+        order.sort_by_key(|&index| self.rects[index].lint.span.start);
+
+        let rows: Vec<PanelRow> = order
+            .into_iter()
+            .map(|index| {
+                let actionable_lint = &self.rects[index];
+                PanelRow {
+                    index,
+                    rule_name: actionable_lint.rule_name.clone(),
+                    lint: actionable_lint.lint.clone(),
+                }
+            })
+            .collect();
+
+        let mut jump = None;
+        let mut pending_action = None;
+        let mut close_clicked = false;
+
+        egui::Frame::new()
+            .fill(PANEL_BACKGROUND)
+            .stroke(egui::Stroke::new(1.0_f32, PANEL_BORDER))
+            .corner_radius(egui::CornerRadius::same(12))
+            .inner_margin(egui::Margin::same(0))
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                ui.set_max_width(ui.available_width());
+
+                render_panel_header(ui, rows.len(), &mut close_clicked);
+
+                if rows.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(32.0);
+                        ui.label(
+                            egui::RichText::new("No problems — nice writing.")
+                                .size(13.0)
+                                .color(PANEL_TEXT_MUTED),
+                        );
+                    });
+                } else {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for row in &rows {
+                                render_panel_row(ui, row, &mut jump, &mut pending_action);
+                            }
+                        });
+                }
+
+                render_panel_footer(ui);
+            });
+
+        if close_clicked {
+            self.panel_close_requested = true;
+        }
+        if jump.is_some() {
+            self.set_highlighted_lint(jump);
+        }
+        if let Some((index, action)) = pending_action {
+            self.execute_action(index, action);
+        }
     }
 
     /// Sets the global position of the window about to be rendered; see `view_origin`.
@@ -174,59 +290,64 @@ impl RenderState {
             let lint = positioned_lint.lint.clone();
             let source_text = positioned_lint.source_text.clone();
 
-            match render_lint_card(ui, &rect, &lint, &source_text, &mut self.markdown_cache) {
-                Some(LintCardAction::Close) => self.close_popup(),
-                Some(LintCardAction::ApplySuggestion(suggestion)) => {
-                    if let Some(actionable_lint) = self.rects.get_mut(index) {
-                        actionable_lint.apply_suggestion(suggestion);
-                    }
-
-                    self.close_popup();
-                }
-                Some(LintCardAction::IgnoreLint) => {
-                    if let Some((lint, source_text)) =
-                        self.rects.get(index).map(|actionable_lint| {
-                            (
-                                actionable_lint.lint.clone(),
-                                actionable_lint.source_text.clone(),
-                            )
-                        })
-                    {
-                        let document = Document::new_markdown_default_curated(&source_text);
-                        (self.ignore_lint)(&lint, &document);
-                    }
-
-                    self.close_popup();
-                }
-                Some(LintCardAction::AddToDictionary) => {
-                    if let Some((lint, source_text)) =
-                        self.rects.get(index).map(|actionable_lint| {
-                            (
-                                actionable_lint.lint.clone(),
-                                actionable_lint.source_text.clone(),
-                            )
-                        })
-                    {
-                        let document = Document::new_markdown_default_curated(&source_text);
-                        let word = lint.get_str(document.get_source());
-                        (self.add_to_dictionary)(&word);
-                    }
-
-                    self.close_popup();
-                }
-                Some(LintCardAction::DisableRule) => {
-                    if let Some(rule_name) = self
-                        .rects
-                        .get(index)
-                        .map(|actionable_lint| actionable_lint.rule_name.clone())
-                    {
-                        (self.disable_rule)(&rule_name);
-                    }
-
-                    self.close_popup();
-                }
-                None => {}
+            if let Some(action) =
+                render_lint_card(ui, &rect, &lint, &source_text, &mut self.markdown_cache)
+            {
+                self.execute_action(index, action);
             }
+        }
+    }
+
+    /// Runs one lint action against `self.rects[index]`, then closes whichever popup is open.
+    ///
+    /// Both the card and the problems panel resolve their button clicks to a `LintCardAction` and
+    /// call this, so a fix applied from either view goes through the exact same code path.
+    fn execute_action(&mut self, index: usize, action: LintCardAction) {
+        match action {
+            LintCardAction::Close => {}
+            LintCardAction::ApplySuggestion(suggestion) => {
+                if let Some(actionable_lint) = self.rects.get_mut(index) {
+                    actionable_lint.apply_suggestion(suggestion);
+                }
+            }
+            LintCardAction::IgnoreLint => {
+                if let Some((lint, source_text)) = self.rects.get(index).map(|actionable_lint| {
+                    (
+                        actionable_lint.lint.clone(),
+                        actionable_lint.source_text.clone(),
+                    )
+                }) {
+                    let document = Document::new_markdown_default_curated(&source_text);
+                    (self.ignore_lint)(&lint, &document);
+                }
+            }
+            LintCardAction::AddToDictionary => {
+                if let Some((lint, source_text)) = self.rects.get(index).map(|actionable_lint| {
+                    (
+                        actionable_lint.lint.clone(),
+                        actionable_lint.source_text.clone(),
+                    )
+                }) {
+                    let document = Document::new_markdown_default_curated(&source_text);
+                    let word = lint.get_str(document.get_source());
+                    (self.add_to_dictionary)(&word);
+                }
+            }
+            LintCardAction::DisableRule => {
+                if let Some(rule_name) = self
+                    .rects
+                    .get(index)
+                    .map(|actionable_lint| actionable_lint.rule_name.clone())
+                {
+                    (self.disable_rule)(&rule_name);
+                }
+            }
+        }
+
+        // Close the card only when the action targeted the lint it is showing: the panel can act
+        // on any row, and acting on lint B must not dismiss an open card for lint A.
+        if self.highlighted_lint == Some(index) {
+            self.close_popup();
         }
     }
 }
@@ -303,6 +424,212 @@ fn render_lint_card(
             action
         })
         .inner
+}
+
+/// Renders the panel's title bar: "Problems", a lint-count badge, and a close button.
+fn render_panel_header(ui: &mut egui::Ui, count: usize, close_clicked: &mut bool) {
+    egui::Frame::new()
+        .fill(PANEL_HEADER_BACKGROUND)
+        .stroke(egui::Stroke::new(1.0_f32, PANEL_BORDER))
+        .corner_radius(egui::CornerRadius {
+            nw: 12,
+            ne: 12,
+            sw: 0,
+            se: 0,
+        })
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Problems")
+                        .strong()
+                        .size(14.0)
+                        .color(PANEL_TEXT_PRIMARY),
+                );
+
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 20))
+                    .corner_radius(egui::CornerRadius::same(20))
+                    .inner_margin(egui::Margin::symmetric(7, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(count.to_string())
+                                .size(11.0)
+                                .color(PANEL_TEXT_MUTED),
+                        );
+                    });
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(ui, Glyph::Close, "Close the problems panel.").clicked() {
+                        *close_clicked = true;
+                    }
+                });
+            });
+        });
+}
+
+/// Renders the small "toggle" hint pinned to the bottom of the panel.
+fn render_panel_footer(ui: &mut egui::Ui) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(14, 8))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new("Ctrl+Shift+H to toggle")
+                    .size(10.5)
+                    .color(PANEL_TEXT_MUTED),
+            );
+        });
+}
+
+/// Renders one lint as a panel row: a colored accent bar, the rule name, the message, and buttons
+/// for its suggestions plus ignore/add-to-dictionary.
+///
+/// Clicks are written into `jump`/`action` instead of executed here so the caller can run them
+/// after the whole row list has been laid out, matching the borrow discipline `render()` uses for
+/// the card.
+fn render_panel_row(
+    ui: &mut egui::Ui,
+    row: &PanelRow,
+    jump: &mut Option<usize>,
+    action: &mut Option<(usize, LintCardAction)>,
+) {
+    let accent = lint_kind_color32(row.lint.lint_kind);
+
+    let frame_response = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(16, 10))
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width());
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+
+            let header_response = ui
+                .horizontal(|ui| {
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot_rect.center(), 3.5, accent);
+                    ui.label(
+                        egui::RichText::new(row.rule_name.to_uppercase())
+                            .strong()
+                            .size(10.0)
+                            .color(PANEL_TEXT_MUTED),
+                    );
+                })
+                .response;
+
+            let message_response = ui.label(
+                egui::RichText::new(row.lint.message.replace('`', ""))
+                    .size(13.0)
+                    .color(PANEL_TEXT_PRIMARY),
+            );
+
+            // A dedicated interact region under the text (not the buttons below) so clicking the
+            // row jumps to the lint on screen without stealing clicks meant for the buttons.
+            let body_rect = header_response.rect.union(message_response.rect);
+            let body_id = ui.id().with(("problems-panel-row", row.index));
+            let body_response = ui
+                .interact(body_rect, body_id, egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if body_response.clicked() {
+                *jump = Some(row.index);
+            }
+
+            let show_dictionary = is_spelling_kind(row.lint.lint_kind);
+            if !row.lint.suggestions.is_empty() || show_dictionary {
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+
+                    for suggestion in row.lint.suggestions.iter().take(PANEL_MAX_SUGGESTIONS) {
+                        if panel_suggestion_button(ui, suggestion, accent).clicked() {
+                            *action = Some((
+                                row.index,
+                                LintCardAction::ApplySuggestion(suggestion.clone()),
+                            ));
+                        }
+                    }
+
+                    if show_dictionary && panel_ghost_button(ui, "Add to dictionary").clicked() {
+                        *action = Some((row.index, LintCardAction::AddToDictionary));
+                    }
+
+                    if panel_ghost_button(ui, "Ignore").clicked() {
+                        *action = Some((row.index, LintCardAction::IgnoreLint));
+                    }
+                });
+            }
+        });
+
+    let row_rect = frame_response.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(row_rect.min, egui::vec2(3.0, row_rect.height())),
+        0.0,
+        accent,
+    );
+    ui.painter().hline(
+        row_rect.x_range(),
+        row_rect.bottom(),
+        egui::Stroke::new(1.0_f32, PANEL_ROW_DIVIDER),
+    );
+}
+
+/// Renders a suggestion as a small panel button, reusing the card's per-suggestion label logic.
+fn panel_suggestion_button(
+    ui: &mut egui::Ui,
+    suggestion: &Suggestion,
+    accent: egui::Color32,
+) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
+        ui.add(
+            egui::Button::new(
+                egui::RichText::new(suggestion_label(suggestion))
+                    .size(12.0)
+                    .color(PANEL_TEXT_PRIMARY),
+            )
+            .fill(egui::Color32::from_rgba_unmultiplied(
+                accent.r(),
+                accent.g(),
+                accent.b(),
+                46,
+            ))
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(egui::CornerRadius::same(6)),
+        )
+    })
+    .inner
+}
+
+/// Renders the panel's compact secondary actions (ignore, add to dictionary).
+fn panel_ghost_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(8.0, 6.0);
+        ui.add(
+            egui::Button::new(
+                egui::RichText::new(label)
+                    .size(12.0)
+                    .color(PANEL_TEXT_MUTED),
+            )
+            .fill(egui::Color32::TRANSPARENT)
+            .stroke(egui::Stroke::new(1.0_f32, PANEL_BORDER))
+            .corner_radius(egui::CornerRadius::same(6)),
+        )
+    })
+    .inner
+}
+
+/// Builds a short button label for a suggestion, truncating long replacements so panel rows stay a
+/// predictable width regardless of how much text a rule suggests inserting.
+fn suggestion_label(suggestion: &Suggestion) -> String {
+    truncate_label(&suggestion_text(suggestion), SUGGESTION_LABEL_MAX_CHARS)
+}
+
+/// Truncates `text` to at most `max_chars` characters, appending an ellipsis when it had to cut.
+fn truncate_label(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+
+    let truncated: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{truncated}\u{2026}")
 }
 
 /// Renders the top bar from the prototype, including no-op utility icons and the real close action.
@@ -788,4 +1115,43 @@ fn blend(from: egui::Color32, to: egui::Color32, to_weight: f32) -> egui::Color3
         ((f32::from(fg) * from_weight) + (f32::from(tg) * to_weight)) as u8,
         ((f32::from(fb) * from_weight) + (f32::from(tb) * to_weight)) as u8,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestion_label_uses_replacement_text() {
+        let suggestion = Suggestion::ReplaceWith("a lot".chars().collect());
+        assert_eq!(suggestion_label(&suggestion), "a lot");
+    }
+
+    #[test]
+    fn suggestion_label_insert_after_uses_inserted_text() {
+        let suggestion = Suggestion::InsertAfter(",".chars().collect());
+        assert_eq!(suggestion_label(&suggestion), ",");
+    }
+
+    #[test]
+    fn suggestion_label_remove_says_remove() {
+        assert_eq!(suggestion_label(&Suggestion::Remove), "Remove");
+    }
+
+    #[test]
+    fn suggestion_label_truncates_long_replacements() {
+        let long_word = "x".repeat(60);
+        let suggestion = Suggestion::ReplaceWith(long_word.chars().collect());
+
+        let label = suggestion_label(&suggestion);
+
+        assert_eq!(label.chars().count(), SUGGESTION_LABEL_MAX_CHARS);
+        assert!(label.ends_with('\u{2026}'));
+        assert!(label.starts_with(&"x".repeat(SUGGESTION_LABEL_MAX_CHARS - 1)));
+    }
+
+    #[test]
+    fn truncate_label_leaves_short_text_untouched() {
+        assert_eq!(truncate_label("short", 40), "short");
+    }
 }

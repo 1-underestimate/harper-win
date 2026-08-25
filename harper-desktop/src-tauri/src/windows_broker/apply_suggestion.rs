@@ -93,6 +93,13 @@ fn try_select_and_type(
         return false;
     }
 
+    // The user just clicked Harper's own UI (the card or the problems panel), so keyboard focus is
+    // on Harper -- and `SendInput` types into whatever has focus. Hand focus back to the target
+    // element first, or the replacement keystrokes silently vanish into the overlay.
+    if let Err(error) = unsafe { element.SetFocus() } {
+        error!("Unable to refocus the target element before typing: {error}");
+    }
+
     // ponytail: no re-check that focus is still on `element` between Select() and SendInput below
     // -- there is no automation handle here to re-query the focused element with. range_for_span
     // already re-reads the text immediately before Select() to catch a stale span; a focus change
