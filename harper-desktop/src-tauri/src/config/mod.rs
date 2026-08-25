@@ -153,6 +153,14 @@ impl Config {
         dirs::config_dir().map(|path| path.join("harper-desktop"))
     }
 
+    /// Where the highlighter writes its diagnostic log.
+    ///
+    /// Public because two sides need to agree on it: the highlighter process writes it, and the
+    /// tray's "Open Debug Log" entry opens it.
+    pub fn debug_log_path() -> Option<PathBuf> {
+        Self::folder_path().map(|path| path.join("highlighter.log"))
+    }
+
     #[allow(dead_code)]
     fn main_path() -> Option<PathBuf> {
         Self::folder_path().map(|path| path.join("config.json"))

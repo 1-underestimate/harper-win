@@ -18,8 +18,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
-    IUIAutomationTextRange, IUIAutomationValuePattern, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
+    IUIAutomationTextRange, IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::core::PWSTR;
 
@@ -111,11 +110,11 @@ pub fn executable_name_for_process(process_id: u32) -> Option<String> {
 /// A missing `ValuePattern` is not treated as read-only: Chromium- and Electron-based editors
 /// expose `TextPattern` but no `ValuePattern` at all, and Harper still needs to lint those.
 pub fn is_supported_text_element(element: &IUIAutomationElement) -> bool {
-    let Ok(control_type) = (unsafe { element.CurrentControlType() }) else {
-        return false;
-    };
-
-    if control_type != UIA_EditControlTypeId && control_type != UIA_DocumentControlTypeId {
+    // Capability, not control type: Word (and other Office surfaces) focus elements whose control
+    // type is neither Edit nor Document, but whatever actually carries the text still exposes
+    // `TextPattern`. The old Edit/Document allowlist silently ignored those apps entirely; the
+    // pattern itself is the real signal that there is lintable text here.
+    if text_pattern(element).is_none() {
         return false;
     }
 
@@ -130,6 +129,11 @@ pub fn is_supported_text_element(element: &IUIAutomationElement) -> bool {
     !is_read_only
 }
 
+/// The element's raw control type id, for the diagnostic log only.
+pub fn control_type_id(element: &IUIAutomationElement) -> Option<i32> {
+    unsafe { element.CurrentControlType() }.ok().map(|id| id.0)
+}
+
 pub fn text_pattern(element: &IUIAutomationElement) -> Option<IUIAutomationTextPattern> {
     unsafe { element.GetCurrentPatternAs(UIA_TextPatternId) }.ok()
 }
@@ -142,8 +146,12 @@ pub fn document_range(pattern: &IUIAutomationTextPattern) -> Option<IUIAutomatio
     unsafe { pattern.DocumentRange() }.ok()
 }
 
+/// UTF-16 units read per poll. Unbounded `GetText(-1)` on a book-sized Word document costs whole
+/// seconds of cross-process marshalling every refresh; lints past the cap simply are not produced.
+const MAX_TEXT_READ_UTF16: i32 = 100_000;
+
 pub fn range_text(range: &IUIAutomationTextRange) -> Option<String> {
-    unsafe { range.GetText(-1) }
+    unsafe { range.GetText(MAX_TEXT_READ_UTF16) }
         .ok()
         .map(|text| text.to_string())
 }

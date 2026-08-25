@@ -195,6 +195,14 @@ struct WindowManagerApp {
     hotkey_manager: Option<GlobalHotKeyManager>,
     #[cfg(windows)]
     panel_hotkey_id: Option<u32>,
+
+    /// Alt+Up / Alt+Down / Alt+Enter, registered only while the panel is visible so they cannot
+    /// shadow other applications' shortcuts the rest of the time. The user asked for exactly this:
+    /// plain keys collide with whatever app is focused, a modifier chord does not.
+    #[cfg(windows)]
+    nav_hotkeys: Option<[HotKey; 3]>,
+    #[cfg(windows)]
+    nav_hotkey_ids: Option<[u32; 3]>,
 }
 
 impl WindowManagerApp {
@@ -260,6 +268,8 @@ impl WindowManagerApp {
             hotkey_manager,
             #[cfg(windows)]
             panel_hotkey_id,
+            nav_hotkeys: None,
+            nav_hotkey_ids: None,
         }
     }
 
@@ -489,18 +499,73 @@ impl WindowManagerApp {
             panel.request_redraw();
         }
         self.panel_visible = visible;
+
+        #[cfg(windows)]
+        self.set_nav_hotkeys_registered(visible);
+    }
+
+    /// Registers or unregisters the panel-navigation chords alongside panel visibility.
+    #[cfg(windows)]
+    fn set_nav_hotkeys_registered(&mut self, registered: bool) {
+        let Some(manager) = self.hotkey_manager.as_ref() else {
+            return;
+        };
+
+        if registered && self.nav_hotkeys.is_none() {
+            let hotkeys = [
+                HotKey::new(Some(Modifiers::ALT), Code::ArrowUp),
+                HotKey::new(Some(Modifiers::ALT), Code::ArrowDown),
+                HotKey::new(Some(Modifiers::ALT), Code::Enter),
+            ];
+
+            match manager.register_all(&hotkeys) {
+                Ok(()) => {
+                    self.nav_hotkey_ids = Some([hotkeys[0].id(), hotkeys[1].id(), hotkeys[2].id()]);
+                    self.nav_hotkeys = Some(hotkeys);
+                }
+                Err(error) => {
+                    tracing::error!("failed to register panel navigation hotkeys: {error}");
+                }
+            }
+        } else if !registered && let Some(hotkeys) = self.nav_hotkeys.take() {
+            if let Err(error) = manager.unregister_all(&hotkeys) {
+                tracing::error!("failed to unregister panel navigation hotkeys: {error}");
+            }
+            self.nav_hotkey_ids = None;
+        }
     }
 
     /// Drains pending global-hotkey events and toggles the panel on a matching key-down.
     #[cfg(windows)]
     fn poll_hotkey(&mut self) {
-        let Some(hotkey_id) = self.panel_hotkey_id else {
-            return;
-        };
-
         while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-            if event.id == hotkey_id && event.state == HotKeyState::Pressed {
+            if event.state != HotKeyState::Pressed {
+                continue;
+            }
+
+            if self.panel_hotkey_id == Some(event.id) {
                 self.toggle_panel();
+                continue;
+            }
+
+            let Some([up_id, down_id, enter_id]) = self.nav_hotkey_ids else {
+                continue;
+            };
+
+            if event.id == up_id {
+                self.render_state.panel_step_selection(false);
+            } else if event.id == down_id {
+                self.render_state.panel_step_selection(true);
+            } else if event.id == enter_id {
+                self.render_state.apply_panel_selection();
+            } else {
+                continue;
+            }
+
+            // The selection drives both the panel rows and the overlay card, so everything
+            // repaints.
+            for window in &self.windows {
+                window.request_redraw();
             }
         }
     }

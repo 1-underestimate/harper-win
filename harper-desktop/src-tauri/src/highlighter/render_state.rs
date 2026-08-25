@@ -273,6 +273,35 @@ impl RenderState {
         (delta != egui::Vec2::ZERO).then_some(delta)
     }
 
+    /// The panel's display order: every lint index, sorted by document position.
+    fn document_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.rects.len()).collect();
+        order.sort_by_key(|&index| self.rects[index].lint.span.start);
+        order
+    }
+
+    /// Moves the panel selection one row without needing panel focus.
+    ///
+    /// Backs the global Alt+Up/Down hotkeys: the user stays typing in the target app while the
+    /// selection (and the overlay card that follows it) walks the problem list.
+    pub fn panel_step_selection(&mut self, forward: bool) {
+        let order = self.document_order();
+        self.move_panel_selection(&order, forward);
+    }
+
+    /// Applies the first suggestion of the selected row; backs the global Alt+Enter hotkey.
+    pub fn apply_panel_selection(&mut self) {
+        if let Some(index) = self.panel_selected
+            && let Some(suggestion) = self
+                .rects
+                .get(index)
+                .and_then(|actionable_lint| actionable_lint.lint.suggestions.first())
+                .cloned()
+        {
+            self.execute_action(index, LintCardAction::ApplySuggestion(suggestion));
+        }
+    }
+
     /// Renders the problems panel: every current lint as an actionable list.
     ///
     /// The panel window calls this instead of [`Self::render`]; both views share the same lint
@@ -280,8 +309,7 @@ impl RenderState {
     /// closures that draw them never need to borrow `self` -- clicks are recorded into locals and
     /// applied through `execute_action` only after layout finishes.
     pub fn render_problems(&mut self, ui: &mut egui::Ui) {
-        let mut order: Vec<usize> = (0..self.rects.len()).collect();
-        order.sort_by_key(|&index| self.rects[index].lint.span.start);
+        let order = self.document_order();
 
         // Keyboard input is handled before rows are gathered: Enter/Delete can mutate `self.rects`
         // (through the same `execute_action` path the buttons use), and rows must reflect that
@@ -755,9 +783,12 @@ fn render_panel_footer(ui: &mut egui::Ui) {
             ui.label(
                 // Plain ASCII: egui's default font has no arrow glyphs, so U+2191/U+2193 rendered
                 // as tofu boxes in the footer.
-                egui::RichText::new("Up/Down move  |  Enter fix  |  Del ignore  |  Esc close")
-                    .size(10.5)
-                    .color(PANEL_TEXT_MUTED),
+                egui::RichText::new(
+                    "Alt+Up/Down move, Alt+Enter fix (from anywhere)  |  in panel: Enter fix, \
+                     Del ignore, Esc close",
+                )
+                .size(10.5)
+                .color(PANEL_TEXT_MUTED),
             );
         });
 }

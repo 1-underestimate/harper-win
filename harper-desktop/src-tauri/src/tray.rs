@@ -43,6 +43,7 @@ fn tray_menu<R: Runtime, M: Manager<R>>(
         .item(&toggle_item)
         .text("open-editor", "Open Editor")
         .text("settings", "Settings")
+        .text("open-debug-log", "Open Debug Log")
         .text("report-issue", "Report Issue")
         .text("quit", "Quit")
         .build()?;
@@ -79,6 +80,7 @@ pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
                     let _ = show_settings_window(app)
                         .inspect_err(|err| error!("Could not open the settings window: {err}"));
                 }
+                "open-debug-log" => open_debug_log(),
                 "report-issue" => open_issue_report(app),
                 "quit" => app.exit(0),
                 _ => error!("Encountered unexpected event: `{event_id}`"),
@@ -112,6 +114,22 @@ pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     });
 
     Ok(())
+}
+
+/// Opens the highlighter's diagnostic log in the system text editor.
+///
+/// The log answers "why is nothing underlined in <app>?" on machines we cannot see: the
+/// highlighter records every pipeline decision there (focused app, integration state, whether a
+/// text element was found, how much was read, apply attempts).
+fn open_debug_log() {
+    let Some(path) = crate::config::Config::debug_log_path() else {
+        error!("no config directory; debug log unavailable");
+        return;
+    };
+
+    if let Err(err) = std::process::Command::new("notepad.exe").arg(&path).spawn() {
+        error!("unable to open the debug log at {}: {err}", path.display());
+    }
 }
 
 fn service_status_color(is_running: bool) -> [u8; 4] {

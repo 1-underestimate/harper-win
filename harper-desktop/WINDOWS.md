@@ -62,7 +62,10 @@ window's unused redirection surface can't show through) and skips the taskbar.
   video, or presentation (`SHQueryUserNotificationState`), the highlighter stops polling and drawing
   entirely, so Harper never costs frames or draws over full-screen content.
 - **Global shortcuts.** `Ctrl+Shift+P` pauses or resumes system-wide checking from anywhere; the
-  tray stripe reflects the state. `Ctrl+Shift+H` toggles the problems panel.
+  tray stripe reflects the state. `Ctrl+Shift+H` toggles the problems panel. While the panel is
+  open, `Alt+Up` / `Alt+Down` walk the problem list and `Alt+Enter` applies the selected
+  suggestion -- registered only while the panel is visible, so the chords cannot shadow other
+  applications' shortcuts the rest of the time.
 - **Problems panel.** A dockable dark sidebar (right edge of whichever monitor you are writing on)
   listing every current lint in document order, with one-click fixes, Ignore, and Add-to-dictionary
   -- the same action path the suggestion card uses. Clicking a row opens that lint's card in place.
@@ -91,6 +94,15 @@ Installers land in `target/release/bundle/{nsis,msi}/`.
 
 > Note: a debug `harper-desktop.exe` launched directly expects the Vite dev server from
 > `just dev-desktop`; without it the settings window stays blank. Release builds embed the frontend.
+
+## Debugging
+
+The highlighter writes a diagnostic log to `%APPDATA%\harper-desktop\highlighter.log`
+(tray -> **Open Debug Log**). It records every pipeline decision as it changes: which app is
+focused, whether it is an enabled integration, whether its focused element carries usable text
+(and its control type when not), how many characters were read, how many lints were produced, and
+why checking is paused. "Why is nothing underlined in this app?" is usually answered by the last
+few lines. The file is recreated on every highlighter start.
 
 ## Current limitations
 

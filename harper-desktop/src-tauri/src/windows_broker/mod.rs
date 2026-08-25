@@ -9,6 +9,7 @@
 mod app_catalog;
 mod app_icons;
 mod apply_suggestion;
+mod debug_log;
 mod dpi;
 mod text_range;
 mod uia;
@@ -225,6 +226,10 @@ struct UiaReader {
     last_focused: Option<(u32, IUIAutomationElement, Instant)>,
     snapshot: Option<Snapshot>,
     window_movement: Option<WindowMovement>,
+
+    /// The last status line written to the debug log; a new line is only written when the status
+    /// changes, so the log records transitions instead of 10 identical lines per second.
+    last_logged_status: Option<String>,
 }
 
 impl UiaReader {
@@ -235,11 +240,22 @@ impl UiaReader {
             error!("Unable to create the UI Automation client; highlighting is disabled.");
         }
 
+        debug_log::init();
+
         Self {
             automation,
             last_focused: None,
             snapshot: None,
             window_movement: None,
+            last_logged_status: None,
+        }
+    }
+
+    /// Writes `status` to the debug log if it differs from the previous one.
+    fn log_status(&mut self, status: String) {
+        if self.last_logged_status.as_deref() != Some(status.as_str()) {
+            debug_log::log(&status);
+            self.last_logged_status = Some(status);
         }
     }
 
@@ -252,6 +268,7 @@ impl UiaReader {
         // highlights and the cross-process UIA polling entirely so Harper never costs frames or
         // draws over full-screen content.
         if session_is_fullscreen_or_busy() {
+            self.log_status("paused: full-screen game or presentation".to_string());
             return self.clear();
         }
 
@@ -268,10 +285,14 @@ impl UiaReader {
         };
 
         let Some((process_id, element)) = self.target_element(&automation) else {
+            self.log_status("no focused element (and no remembered target)".to_string());
             return self.clear();
         };
 
         let Some(executable_name) = uia::executable_name_for_process(process_id) else {
+            self.log_status(format!(
+                "cannot resolve exe name for pid {process_id} (elevated process?)"
+            ));
             return self.clear();
         };
 
@@ -286,6 +307,9 @@ impl UiaReader {
         };
 
         if !integration_enabled {
+            self.log_status(format!(
+                "focused: {executable_name} -> integration disabled"
+            ));
             return self.clear();
         }
 
@@ -295,6 +319,16 @@ impl UiaReader {
         }
 
         if !uia::is_supported_text_element(&element) {
+            self.log_status(format!(
+                "focused: {executable_name} -> element has no usable text (control type {:?}, \
+                 text pattern {})",
+                uia::control_type_id(&element),
+                if uia::text_pattern(&element).is_some() {
+                    "present but read-only"
+                } else {
+                    "missing"
+                }
+            ));
             return self.clear();
         }
 
@@ -306,6 +340,9 @@ impl UiaReader {
         };
 
         let Some(text) = uia::range_text(&document_range) else {
+            self.log_status(format!(
+                "focused: {executable_name} -> reading the document text failed"
+            ));
             return self.clear();
         };
 
@@ -322,6 +359,12 @@ impl UiaReader {
                 }
             }
         }
+
+        self.log_status(format!(
+            "focused: {executable_name} -> reading OK ({} chars, {} lints)",
+            text.chars().count(),
+            lints.len()
+        ));
 
         self.snapshot = Some(Snapshot {
             taken_at: Instant::now(),
