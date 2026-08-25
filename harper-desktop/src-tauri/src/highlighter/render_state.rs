@@ -36,6 +36,18 @@ const PANEL_ROW_DIVIDER: egui::Color32 =
 const PANEL_TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(0xf3, 0xf4, 0xf6);
 const PANEL_TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(0x9c, 0xa3, 0xaf);
 
+/// Width of the accent bar drawn on the left of an unselected panel row.
+const PANEL_ROW_ACCENT_WIDTH: f32 = 3.0;
+/// Wider accent bar used for the keyboard-selected row so the selection reads clearly even for
+/// lint kinds whose accent color is muted.
+const PANEL_SELECTED_ACCENT_WIDTH: f32 = 4.0;
+/// Background wash painted behind the keyboard-selected panel row.
+const PANEL_SELECTED_BACKGROUND: egui::Color32 =
+    egui::Color32::from_rgba_unmultiplied_const(0xff, 0xff, 0xff, 16);
+/// Width, in logical px, of the drag-to-resize hot zone along the panel's free edges (bottom and
+/// left -- the two edges not pinned to the monitor's right edge).
+const PANEL_RESIZE_GRIP: f32 = 6.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
     Lint(usize),
@@ -49,6 +61,40 @@ enum LintCardAction {
     IgnoreLint,
     AddToDictionary,
     DisableRule,
+}
+
+/// What makes one lint the "same lint" across accessibility refreshes.
+///
+/// The lint list is rebuilt from scratch every read, so a position in it is not a stable handle:
+/// applying a fix removes one entry and shifts every later one down. Tracking the selected lint by
+/// identity instead of by position is what keeps the card pinned to the lint the user actually
+/// clicked -- and, just as importantly, lets it close when that lint is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LintIdentity {
+    rule_name: String,
+    span_start: usize,
+    span_end: usize,
+    message: String,
+}
+
+impl LintIdentity {
+    fn of(actionable_lint: &ActionableLint) -> Self {
+        Self {
+            rule_name: actionable_lint.rule_name.clone(),
+            span_start: actionable_lint.lint.span.start,
+            span_end: actionable_lint.lint.span.end,
+            message: actionable_lint.lint.message.clone(),
+        }
+    }
+}
+
+/// Re-finds `identity` in a freshly read lint list, returning its new position.
+fn reindex(rects: &[ActionableLint], identity: Option<&LintIdentity>) -> Option<usize> {
+    let identity = identity?;
+
+    rects
+        .iter()
+        .position(|actionable_lint| &LintIdentity::of(actionable_lint) == identity)
 }
 
 /// A snapshot of one lint's display data for a single problems-panel frame.
@@ -90,6 +136,13 @@ pub struct RenderState {
     /// `None` means no popup should be rendered.
     highlighted_lint: Option<usize>,
 
+    /// Identity of the lint `highlighted_lint` points at, so the card survives a refresh that
+    /// merely renumbers the list and closes when its lint is actually gone.
+    highlighted_identity: Option<LintIdentity>,
+
+    /// Identity of the panel's selected row, kept for the same reason.
+    panel_selected_identity: Option<LintIdentity>,
+
     /// Cache for markdown-rendered lint messages so popup redraws do not repeatedly rebuild markdown
     /// resources from scratch.
     markdown_cache: CommonMarkCache,
@@ -117,6 +170,20 @@ pub struct RenderState {
     /// window manager to hide it, so it raises this flag and lets `take_panel_close_request` poll
     /// it instead of reaching into window plumbing it doesn't own.
     panel_close_requested: bool,
+
+    /// Index into `rects` of the row keyboard navigation has selected in the problems panel.
+    ///
+    /// `None` means nothing is selected; the next Down/Tab press selects the first row. Kept valid
+    /// the same way `highlighted_lint` is -- see `set_rects`.
+    panel_selected: Option<usize>,
+
+    /// Logical-px drag accumulated from the panel's resize grips since the last
+    /// `take_panel_resize` call.
+    ///
+    /// The window manager applies this to the panel's physical placement and clears it once per
+    /// frame; accumulating here (instead of applying immediately) keeps `RenderState` from needing
+    /// to know about window placement at all.
+    panel_resize_delta: egui::Vec2,
 }
 
 impl RenderState {
@@ -131,12 +198,16 @@ impl RenderState {
         let mut state = Self {
             rects: Vec::new(),
             highlighted_lint: None,
+            highlighted_identity: None,
+            panel_selected_identity: None,
             markdown_cache: CommonMarkCache::default(),
             ignore_lint,
             add_to_dictionary,
             disable_rule,
             view_origin: egui::Vec2::ZERO,
             panel_close_requested: false,
+            panel_selected: None,
+            panel_resize_delta: egui::Vec2::ZERO,
         };
         state.set_rects(rects);
         state
@@ -147,12 +218,26 @@ impl RenderState {
     pub fn set_rects(&mut self, rects: Vec<ActionableLint>) {
         self.rects = rects;
 
-        if self
-            .highlighted_lint
-            .is_some_and(|index| index >= self.rects.len())
-        {
-            self.highlighted_lint = None;
+        // Re-find both selections by identity rather than trusting their old positions. Keeping an
+        // index alive across a refresh used to leave the card open on whatever lint had shifted
+        // into that slot -- and because `hit_target_at_pos` reports anything inside the card as
+        // `HitTarget::Popup`, that stale card then swallowed every click on the underlines beneath
+        // it, so the next problem appeared unresponsive.
+        self.highlighted_lint = reindex(&self.rects, self.highlighted_identity.as_ref());
+        if self.highlighted_lint.is_none() {
+            self.highlighted_identity = None;
         }
+
+        self.panel_selected = reindex(&self.rects, self.panel_selected_identity.as_ref());
+        if self.panel_selected.is_none() {
+            self.panel_selected_identity = None;
+        }
+    }
+
+    /// Number of lints currently tracked, used by the window manager to size the problems panel
+    /// without reaching into `RenderState` internals.
+    pub fn lint_count(&self) -> usize {
+        self.rects.len()
     }
 
     /// Updates which lint owns the suggestion popup without exposing render-state internals.
@@ -162,6 +247,10 @@ impl RenderState {
     /// disappeared after the latest accessibility read.
     pub fn set_highlighted_lint(&mut self, highlighted_lint: Option<usize>) {
         self.highlighted_lint = highlighted_lint.filter(|index| *index < self.rects.len());
+        self.highlighted_identity = self
+            .highlighted_lint
+            .and_then(|index| self.rects.get(index))
+            .map(LintIdentity::of);
     }
 
     /// Returns whether the panel's close button was clicked since the last call, clearing the flag.
@@ -170,6 +259,18 @@ impl RenderState {
     /// to decide whether to hide the panel window.
     pub fn take_panel_close_request(&mut self) -> bool {
         std::mem::take(&mut self.panel_close_requested)
+    }
+
+    /// Returns the panel's accumulated resize-grip drag since the last call, in logical px, clearing
+    /// it. `None` when the user hasn't dragged a grip since the last poll.
+    ///
+    /// The window manager owns window placement, so it applies this delta to the panel's physical
+    /// size/position and re-anchors the edges the drag didn't touch; `RenderState` only tracks the
+    /// raw input.
+    pub fn take_panel_resize(&mut self) -> Option<egui::Vec2> {
+        let delta = std::mem::replace(&mut self.panel_resize_delta, egui::Vec2::ZERO);
+
+        (delta != egui::Vec2::ZERO).then_some(delta)
     }
 
     /// Renders the problems panel: every current lint as an actionable list.
@@ -182,6 +283,13 @@ impl RenderState {
         let mut order: Vec<usize> = (0..self.rects.len()).collect();
         order.sort_by_key(|&index| self.rects[index].lint.span.start);
 
+        // Keyboard input is handled before rows are gathered: Enter/Delete can mutate `self.rects`
+        // (through the same `execute_action` path the buttons use), and rows must reflect that
+        // mutation. Selection movement doesn't touch `self.rects`, so reusing `order` here (computed
+        // from the pre-mutation state) is still correct -- it's just a list of indices, and applying
+        // a suggestion or ignoring a lint doesn't change how many rows there are.
+        let scroll_to_selection = self.handle_panel_keyboard_input(ui, &order);
+
         let rows: Vec<PanelRow> = order
             .into_iter()
             .map(|index| {
@@ -193,12 +301,13 @@ impl RenderState {
                 }
             })
             .collect();
+        let selected = self.panel_selected;
 
         let mut jump = None;
         let mut pending_action = None;
         let mut close_clicked = false;
 
-        egui::Frame::new()
+        let panel_response = egui::Frame::new()
             .fill(PANEL_BACKGROUND)
             .stroke(egui::Stroke::new(1.0_f32, PANEL_BORDER))
             .corner_radius(egui::CornerRadius::same(12))
@@ -223,13 +332,22 @@ impl RenderState {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for row in &rows {
-                                render_panel_row(ui, row, &mut jump, &mut pending_action);
+                                render_panel_row(
+                                    ui,
+                                    row,
+                                    selected == Some(row.index),
+                                    scroll_to_selection,
+                                    &mut jump,
+                                    &mut pending_action,
+                                );
                             }
                         });
                 }
 
                 render_panel_footer(ui);
             });
+
+        self.handle_panel_resize_grips(ui, panel_response.response.rect);
 
         if close_clicked {
             self.panel_close_requested = true;
@@ -242,6 +360,141 @@ impl RenderState {
         }
     }
 
+    /// Reads and applies problems-panel keyboard shortcuts, returning whether the selection moved
+    /// this frame (so the caller knows to scroll the new selection into view).
+    ///
+    /// `order` is the panel's display order (a list of `rects`-indices, document order). Movement
+    /// and the pure wrap-around math live in the free function `move_selection` so they're testable
+    /// without egui; this method just wires that to input reading and to `self`.
+    fn handle_panel_keyboard_input(&mut self, ui: &egui::Ui, order: &[usize]) -> bool {
+        enum KeyAction {
+            None,
+            MoveNext,
+            MovePrev,
+            Apply,
+            Ignore,
+            Close,
+        }
+
+        let action = ui.input(|input| {
+            // Plain Enter applies the top suggestion for the selected row ("Enter for the next
+            // one" from the user's own framing, but applying first is what makes the panel useful
+            // for fixing lints quickly). Shift+Enter, or 'n', instead just moves on without
+            // applying -- that covers "I don't want to fix this one, show me the next."
+            if input.key_pressed(egui::Key::Enter) && input.modifiers.shift {
+                KeyAction::MoveNext
+            } else if input.key_pressed(egui::Key::Enter) {
+                KeyAction::Apply
+            } else if input.key_pressed(egui::Key::N)
+                && !input.modifiers.ctrl
+                && !input.modifiers.command
+                && !input.modifiers.alt
+            {
+                KeyAction::MoveNext
+            } else if input.key_pressed(egui::Key::Tab) {
+                if input.modifiers.shift {
+                    KeyAction::MovePrev
+                } else {
+                    KeyAction::MoveNext
+                }
+            } else if input.key_pressed(egui::Key::ArrowDown) {
+                KeyAction::MoveNext
+            } else if input.key_pressed(egui::Key::ArrowUp) {
+                KeyAction::MovePrev
+            } else if input.key_pressed(egui::Key::Delete)
+                || input.key_pressed(egui::Key::Backspace)
+            {
+                KeyAction::Ignore
+            } else if input.key_pressed(egui::Key::Escape) {
+                KeyAction::Close
+            } else {
+                KeyAction::None
+            }
+        });
+
+        match action {
+            KeyAction::None => false,
+            KeyAction::MoveNext => {
+                self.move_panel_selection(order, true);
+                true
+            }
+            KeyAction::MovePrev => {
+                self.move_panel_selection(order, false);
+                true
+            }
+            KeyAction::Apply => {
+                if let Some(index) = self.panel_selected
+                    && let Some(suggestion) = self
+                        .rects
+                        .get(index)
+                        .and_then(|actionable_lint| actionable_lint.lint.suggestions.first())
+                        .cloned()
+                {
+                    self.execute_action(index, LintCardAction::ApplySuggestion(suggestion));
+                }
+                false
+            }
+            KeyAction::Ignore => {
+                if let Some(index) = self.panel_selected {
+                    self.execute_action(index, LintCardAction::IgnoreLint);
+                }
+                false
+            }
+            KeyAction::Close => {
+                self.panel_close_requested = true;
+                false
+            }
+        }
+    }
+
+    /// Moves `panel_selected` to the next/previous row in `order` and keeps the overlay card in
+    /// sync so it follows the keyboard selection the same way it follows the mouse.
+    fn move_panel_selection(&mut self, order: &[usize], forward: bool) {
+        self.panel_selected = move_selection(order, self.panel_selected, forward);
+        self.panel_selected_identity = self
+            .panel_selected
+            .and_then(|index| self.rects.get(index))
+            .map(LintIdentity::of);
+        self.set_highlighted_lint(self.panel_selected);
+    }
+
+    /// Senses drag input on the panel's bottom and left edges (the two edges not pinned to the
+    /// monitor's right edge) and accumulates it into `panel_resize_delta`.
+    ///
+    /// This only records the drag and shows the resize cursor; the window manager applies it to the
+    /// actual window placement once per frame via `take_panel_resize`.
+    fn handle_panel_resize_grips(&mut self, ui: &mut egui::Ui, panel_rect: egui::Rect) {
+        let bottom_rect = egui::Rect::from_min_max(
+            egui::pos2(panel_rect.left(), panel_rect.bottom() - PANEL_RESIZE_GRIP),
+            panel_rect.right_bottom(),
+        );
+        let bottom_response = ui.interact(
+            bottom_rect,
+            ui.id().with("problems-panel-resize-bottom"),
+            egui::Sense::drag(),
+        );
+        if bottom_response.hovered() || bottom_response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        self.panel_resize_delta.y += bottom_response.drag_delta().y;
+
+        let left_rect = egui::Rect::from_min_max(
+            panel_rect.left_top(),
+            egui::pos2(panel_rect.left() + PANEL_RESIZE_GRIP, panel_rect.bottom()),
+        );
+        let left_response = ui.interact(
+            left_rect,
+            ui.id().with("problems-panel-resize-left"),
+            egui::Sense::drag(),
+        );
+        if left_response.hovered() || left_response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        // The panel is docked to the right edge, so the left edge is the only side that can move to
+        // grow width: dragging it further left (negative x) should grow the panel.
+        self.panel_resize_delta.x -= left_response.drag_delta().x;
+    }
+
     /// Sets the global position of the window about to be rendered; see `view_origin`.
     pub fn set_view_origin(&mut self, view_origin: egui::Vec2) {
         self.view_origin = view_origin;
@@ -250,6 +503,7 @@ impl RenderState {
     /// Centralizes the close behavior so the popup close button only has to clear the selected lint.
     pub fn close_popup(&mut self) {
         self.highlighted_lint = None;
+        self.highlighted_identity = None;
     }
 
     /// Finds the interactive highlighter region under a screen-space cursor position.
@@ -350,6 +604,31 @@ impl RenderState {
             self.close_popup();
         }
     }
+}
+
+/// Computes the panel row selected after a Down/Up (or Tab/Shift+Tab) keypress.
+///
+/// `order` is the panel's display order: a list of `rects`-indices in document order. `current` is
+/// the currently selected `rects`-index; it may be stale (pointing at a row that no longer exists in
+/// `order` after the lint list changed), which is treated the same as no selection. Movement wraps
+/// around in both directions; an empty `order` has nothing to select.
+fn move_selection(order: &[usize], current: Option<usize>, forward: bool) -> Option<usize> {
+    if order.is_empty() {
+        return None;
+    }
+
+    let current_position = current.and_then(|index| order.iter().position(|&i| i == index));
+
+    let next_position = match current_position {
+        // Nothing (valid) is selected: Down/Tab starts at the first row, Up/Shift+Tab at the last,
+        // so either direction lands somewhere sensible instead of always jumping to the top.
+        None if forward => 0,
+        None => order.len() - 1,
+        Some(position) if forward => (position + 1) % order.len(),
+        Some(position) => (position + order.len() - 1) % order.len(),
+    };
+
+    Some(order[next_position])
 }
 
 /// Shifts a global-space rectangle into the current window's local space.
@@ -468,13 +747,15 @@ fn render_panel_header(ui: &mut egui::Ui, count: usize, close_clicked: &mut bool
         });
 }
 
-/// Renders the small "toggle" hint pinned to the bottom of the panel.
+/// Renders the keyboard-shortcut cheat sheet pinned to the bottom of the panel.
 fn render_panel_footer(ui: &mut egui::Ui) {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(14, 8))
         .show(ui, |ui| {
             ui.label(
-                egui::RichText::new("Ctrl+Shift+H to toggle")
+                // Plain ASCII: egui's default font has no arrow glyphs, so U+2191/U+2193 rendered
+                // as tofu boxes in the footer.
+                egui::RichText::new("Up/Down move  |  Enter fix  |  Del ignore  |  Esc close")
                     .size(10.5)
                     .color(PANEL_TEXT_MUTED),
             );
@@ -486,16 +767,24 @@ fn render_panel_footer(ui: &mut egui::Ui) {
 ///
 /// Clicks are written into `jump`/`action` instead of executed here so the caller can run them
 /// after the whole row list has been laid out, matching the borrow discipline `render()` uses for
-/// the card.
+/// the card. `is_selected` draws the keyboard-selection styling; when `scroll_to_selection` is also
+/// set (the selection just moved this frame) the selected row scrolls itself into view.
 fn render_panel_row(
     ui: &mut egui::Ui,
     row: &PanelRow,
+    is_selected: bool,
+    scroll_to_selection: bool,
     jump: &mut Option<usize>,
     action: &mut Option<(usize, LintCardAction)>,
 ) {
     let accent = lint_kind_color32(row.lint.lint_kind);
 
     let frame_response = egui::Frame::new()
+        .fill(if is_selected {
+            PANEL_SELECTED_BACKGROUND
+        } else {
+            egui::Color32::TRANSPARENT
+        })
         .inner_margin(egui::Margin::symmetric(16, 10))
         .show(ui, |ui| {
             ui.set_max_width(ui.available_width());
@@ -559,8 +848,13 @@ fn render_panel_row(
         });
 
     let row_rect = frame_response.response.rect;
+    let accent_width = if is_selected {
+        PANEL_SELECTED_ACCENT_WIDTH
+    } else {
+        PANEL_ROW_ACCENT_WIDTH
+    };
     ui.painter().rect_filled(
-        egui::Rect::from_min_size(row_rect.min, egui::vec2(3.0, row_rect.height())),
+        egui::Rect::from_min_size(row_rect.min, egui::vec2(accent_width, row_rect.height())),
         0.0,
         accent,
     );
@@ -569,6 +863,12 @@ fn render_panel_row(
         row_rect.bottom(),
         egui::Stroke::new(1.0_f32, PANEL_ROW_DIVIDER),
     );
+
+    if is_selected && scroll_to_selection {
+        frame_response
+            .response
+            .scroll_to_me(Some(egui::Align::Center));
+    }
 }
 
 /// Renders a suggestion as a small panel button, reusing the card's per-suggestion label logic.
@@ -1120,6 +1420,73 @@ fn blend(from: egui::Color32, to: egui::Color32, to_weight: f32) -> egui::Color3
 #[cfg(test)]
 mod tests {
     use super::*;
+    use harper_core::Span;
+    use harper_core::linting::Lint;
+
+    /// Builds an `ActionableLint` carrying just the fields identity is derived from.
+    fn identity_fixture(rule_name: &str, span_start: usize, message: &str) -> ActionableLint {
+        ActionableLint::new(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            rule_name.to_string(),
+            Lint {
+                span: Span::new(span_start, span_start + 3),
+                lint_kind: LintKind::Miscellaneous,
+                suggestions: Vec::new(),
+                message: message.to_string(),
+                priority: 0,
+            },
+            String::new(),
+            |_| {},
+        )
+    }
+
+    #[test]
+    fn reindex_follows_a_lint_that_shifted_position() {
+        // Fixing the first problem removes it and renumbers everything after it; the selection
+        // must follow its lint to index 0 rather than keep pointing at slot 1.
+        let before = [
+            identity_fixture("SpellCheck", 0, "misspelled"),
+            identity_fixture("Repetition", 10, "repeated word"),
+        ];
+        let identity = LintIdentity::of(&before[1]);
+
+        let after = [identity_fixture("Repetition", 10, "repeated word")];
+
+        assert_eq!(reindex(&after, Some(&identity)), Some(0));
+    }
+
+    #[test]
+    fn reindex_reports_a_lint_that_is_gone() {
+        // The card must close rather than silently re-point at whatever moved into its old slot.
+        let identity = LintIdentity::of(&identity_fixture("SpellCheck", 0, "misspelled"));
+        let after = [identity_fixture("Repetition", 10, "repeated word")];
+
+        assert_eq!(reindex(&after, Some(&identity)), None);
+    }
+
+    #[test]
+    fn reindex_distinguishes_lints_that_differ_only_by_position() {
+        // Two identical messages from the same rule at different offsets are different problems.
+        let identity = LintIdentity::of(&identity_fixture("SpellCheck", 20, "misspelled"));
+        let after = [
+            identity_fixture("SpellCheck", 0, "misspelled"),
+            identity_fixture("SpellCheck", 20, "misspelled"),
+        ];
+
+        assert_eq!(reindex(&after, Some(&identity)), Some(1));
+    }
+
+    #[test]
+    fn reindex_without_a_selection_finds_nothing() {
+        let after = [identity_fixture("SpellCheck", 0, "misspelled")];
+
+        assert_eq!(reindex(&after, None), None);
+    }
 
     #[test]
     fn suggestion_label_uses_replacement_text() {
@@ -1153,5 +1520,59 @@ mod tests {
     #[test]
     fn truncate_label_leaves_short_text_untouched() {
         assert_eq!(truncate_label("short", 40), "short");
+    }
+
+    #[test]
+    fn move_selection_on_empty_order_selects_nothing() {
+        assert_eq!(move_selection(&[], None, true), None);
+        assert_eq!(move_selection(&[], Some(0), false), None);
+    }
+
+    #[test]
+    fn move_selection_with_nothing_selected_picks_first_going_forward() {
+        assert_eq!(move_selection(&[5, 2, 9], None, true), Some(5));
+    }
+
+    #[test]
+    fn move_selection_with_nothing_selected_picks_last_going_backward() {
+        assert_eq!(move_selection(&[5, 2, 9], None, false), Some(9));
+    }
+
+    #[test]
+    fn move_selection_forward_advances_through_order() {
+        let order = [5, 2, 9];
+        assert_eq!(move_selection(&order, Some(5), true), Some(2));
+        assert_eq!(move_selection(&order, Some(2), true), Some(9));
+    }
+
+    #[test]
+    fn move_selection_forward_wraps_around_at_the_end() {
+        assert_eq!(move_selection(&[5, 2, 9], Some(9), true), Some(5));
+    }
+
+    #[test]
+    fn move_selection_backward_wraps_around_at_the_start() {
+        assert_eq!(move_selection(&[5, 2, 9], Some(5), false), Some(9));
+    }
+
+    #[test]
+    fn move_selection_backward_retreats_through_order() {
+        let order = [5, 2, 9];
+        assert_eq!(move_selection(&order, Some(9), false), Some(2));
+        assert_eq!(move_selection(&order, Some(2), false), Some(5));
+    }
+
+    #[test]
+    fn move_selection_single_row_stays_selected() {
+        assert_eq!(move_selection(&[7], Some(7), true), Some(7));
+        assert_eq!(move_selection(&[7], Some(7), false), Some(7));
+    }
+
+    #[test]
+    fn move_selection_with_stale_index_falls_back_like_no_selection() {
+        // The list shrank and the previously selected `rects`-index (3) is no longer in `order`.
+        let order = [0, 1];
+        assert_eq!(move_selection(&order, Some(3), true), Some(0));
+        assert_eq!(move_selection(&order, Some(3), false), Some(1));
     }
 }

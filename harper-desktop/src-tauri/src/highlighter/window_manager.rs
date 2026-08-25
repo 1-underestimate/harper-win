@@ -25,10 +25,43 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 const DEFAULT_READ_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
-/// Physical width of the docked problems panel.
+/// Physical width of the docked problems panel before the user resizes it.
 const PANEL_WIDTH: u32 = 360;
 /// Physical gap kept between the panel and the monitor edges it docks to.
 const PANEL_MARGIN: i32 = 12;
+
+/// Shortest the auto-sized panel is ever allowed to be, regardless of how few lints there are.
+const PANEL_MIN_HEIGHT: u32 = 180;
+/// Largest fraction of the monitor's height the auto-sized panel may take up, so a long lint list
+/// can't grow it to fill the screen -- the original complaint this feature replaced.
+const PANEL_MAX_HEIGHT_FRACTION: f64 = 0.55;
+/// Rough physical height of one panel row (message plus its suggestion buttons), used to size the
+/// panel before egui has actually laid the rows out.
+const PANEL_ROW_HEIGHT_ESTIMATE: u32 = 92;
+/// Physical height reserved for the panel's header and footer combined.
+const PANEL_HEADER_FOOTER_HEIGHT: u32 = 90;
+
+/// Bounds applied when the user drags one of the panel's resize grips.
+const PANEL_RESIZE_MIN_WIDTH: u32 = 260;
+const PANEL_RESIZE_MAX_WIDTH: u32 = 640;
+const PANEL_RESIZE_MIN_HEIGHT: u32 = 160;
+
+/// Computes the panel's auto-sized height in physical pixels from its lint count: a fixed
+/// header/footer allowance plus one row-height estimate per lint, clamped between a usable minimum
+/// and a fraction of the monitor's height.
+///
+/// The row estimate is only approximate -- egui hasn't laid the rows out yet when this runs -- so
+/// the panel can end up slightly taller or shorter than its actual content until the lint count next
+/// changes. That's an acceptable trade-off against reflowing (and resizing the native window) every
+/// frame.
+fn desired_panel_height(row_count: usize, monitor_height: u32) -> u32 {
+    let content_height = PANEL_HEADER_FOOTER_HEIGHT + row_count as u32 * PANEL_ROW_HEIGHT_ESTIMATE;
+    // `.max(PANEL_MIN_HEIGHT)` keeps `max_height >= PANEL_MIN_HEIGHT` so the clamp below can never
+    // be given a max smaller than its min, even on a very short monitor.
+    let max_height = ((monitor_height as f64) * PANEL_MAX_HEIGHT_FRACTION) as u32;
+
+    content_height.clamp(PANEL_MIN_HEIGHT, max_height.max(PANEL_MIN_HEIGHT))
+}
 
 /// Owns the winit event loop and the overlay windows created for each monitor.
 ///
@@ -143,6 +176,16 @@ struct WindowManagerApp {
     last_first_lint_rect: Option<Rect>,
     panel_visible: bool,
 
+    /// Physical position/size the panel window is currently placed at. Tracked so a resize can grow
+    /// the panel from a fixed edge (width grows leftward, height grows downward) instead of moving
+    /// the window's top-left corner, and so redocking can skip `set_placement` when nothing changed.
+    panel_position: PhysicalPosition<i32>,
+    panel_size: PhysicalSize<u32>,
+    /// Set once the user drags the panel's bottom resize grip. After that, lint-count changes stop
+    /// auto-sizing the panel's height -- only auto-redocking (moving it to a different monitor)
+    /// still happens.
+    panel_height_pinned: bool,
+
     // ponytail: Windows-only toggle for now; macOS/Linux get no shortcut until someone asks for
     // one, since the highlighter here has no menu-bar/tray surface to hang a toggle off instead.
     /// Kept alive for the app's lifetime: `GlobalHotKeyManager` unregisters its hotkeys on drop.
@@ -210,6 +253,9 @@ impl WindowManagerApp {
             panel_monitor: None,
             last_first_lint_rect: None,
             panel_visible: false,
+            panel_position: PhysicalPosition::new(0, 0),
+            panel_size: PhysicalSize::new(PANEL_WIDTH, PANEL_MIN_HEIGHT),
+            panel_height_pinned: false,
             #[cfg(windows)]
             hotkey_manager,
             #[cfg(windows)]
@@ -223,11 +269,19 @@ impl WindowManagerApp {
         let rects = self.os_broker.get_boxes(self.lint_text.as_mut());
 
         self.last_first_lint_rect = rects.first().map(|lint| lint.rect);
+        // `set_rects` runs before any redocking so the panel's auto-height calculation below sees
+        // this frame's lint count instead of lagging one read behind.
+        self.render_state.set_rects(rects);
+
         if self.panel_visible {
             self.redock_panel_to_first_lint();
+            // `redock_panel_to_first_lint` only re-docks when the panel's target monitor changes, so
+            // a lint-count change on the same monitor still needs its own height recompute here.
+            // `dock_panel_to_monitor` no-ops when nothing actually changed, so this is cheap.
+            if let Some(monitor_index) = self.panel_monitor {
+                self.dock_panel_to_monitor(monitor_index);
+            }
         }
-
-        self.render_state.set_rects(rects);
 
         for window in &self.windows {
             window.request_redraw();
@@ -310,9 +364,15 @@ impl WindowManagerApp {
             })
     }
 
-    /// Docks the panel window to the right edge of `panel_monitors[index]`, leaving `PANEL_MARGIN`
-    /// of space on every side.
-    fn dock_panel_to_monitor(&self, index: usize) {
+    /// Docks the panel window to the right edge of `panel_monitors[index]`, vertically centered
+    /// (not the full monitor height -- an oversized panel was the original complaint this replaced).
+    ///
+    /// The height is content-driven (see `desired_panel_height`) unless the user has resized the
+    /// panel themselves, in which case `panel_height_pinned` keeps their choice. Width only ever
+    /// comes from the user's own resize (or the `PANEL_WIDTH` default), since nothing here needs to
+    /// auto-size it. `set_placement` is skipped when the computed placement matches what's already
+    /// there, so lint-count changes that don't move the needle don't spam window resizes.
+    fn dock_panel_to_monitor(&mut self, index: usize) {
         let Some((position, size, _scale)) = self.panel_monitors.get(index).copied() else {
             return;
         };
@@ -324,14 +384,75 @@ impl WindowManagerApp {
             return;
         };
 
-        let x = position.x + size.width as i32 - PANEL_WIDTH as i32 - PANEL_MARGIN;
-        let y = position.y + PANEL_MARGIN;
-        let height = size.height.saturating_sub(2 * PANEL_MARGIN as u32);
+        let height = if self.panel_height_pinned {
+            self.panel_size.height
+        } else {
+            desired_panel_height(self.render_state.lint_count(), size.height)
+        };
+        let width = self.panel_size.width;
 
-        panel.set_placement(
-            PhysicalPosition::new(x, y),
-            PhysicalSize::new(PANEL_WIDTH, height),
-        );
+        let x = position.x + size.width as i32 - width as i32 - PANEL_MARGIN;
+        let y = position.y + (size.height as i32 - height as i32) / 2;
+
+        let placement_position = PhysicalPosition::new(x, y);
+        let placement_size = PhysicalSize::new(width, height);
+
+        if placement_position == self.panel_position && placement_size == self.panel_size {
+            return;
+        }
+
+        panel.set_placement(placement_position, placement_size);
+        self.panel_position = placement_position;
+        self.panel_size = placement_size;
+    }
+
+    /// Applies an accumulated panel resize-grip drag (in logical px, from `RenderState`) to the
+    /// panel's physical placement.
+    ///
+    /// Growing the width keeps the right edge fixed (the panel stays docked there); growing the
+    /// height keeps the top edge fixed (dragging the bottom grip down grows the panel downward).
+    /// Marks the height pinned so subsequent lint-count changes stop overriding the user's choice.
+    fn apply_panel_resize(&mut self, delta_logical: egui::Vec2) {
+        let Some(monitor_index) = self.panel_monitor else {
+            return;
+        };
+        let Some(&(_monitor_position, monitor_size, scale)) =
+            self.panel_monitors.get(monitor_index)
+        else {
+            return;
+        };
+        let Some(panel) = self
+            .windows
+            .iter()
+            .find(|window| window.kind() == WindowKind::Panel)
+        else {
+            return;
+        };
+
+        let max_height = monitor_size
+            .height
+            .saturating_sub(2 * PANEL_MARGIN as u32)
+            .max(PANEL_RESIZE_MIN_HEIGHT);
+
+        let new_width = (f64::from(self.panel_size.width) + f64::from(delta_logical.x) * scale)
+            .clamp(
+                f64::from(PANEL_RESIZE_MIN_WIDTH),
+                f64::from(PANEL_RESIZE_MAX_WIDTH),
+            ) as u32;
+        let new_height = (f64::from(self.panel_size.height) + f64::from(delta_logical.y) * scale)
+            .clamp(f64::from(PANEL_RESIZE_MIN_HEIGHT), f64::from(max_height))
+            as u32;
+
+        let x = self.panel_position.x + self.panel_size.width as i32 - new_width as i32;
+        let y = self.panel_position.y;
+
+        let placement_position = PhysicalPosition::new(x, y);
+        let placement_size = PhysicalSize::new(new_width, new_height);
+
+        panel.set_placement(placement_position, placement_size);
+        self.panel_position = placement_position;
+        self.panel_size = placement_size;
+        self.panel_height_pinned = true;
     }
 
     /// Moves the panel to whichever monitor holds the first current lint rect.
@@ -392,6 +513,12 @@ impl WindowManagerApp {
         }
 
         self.redock_panel_to_first_lint();
+        // The lint count (and thus the panel's auto-sized height) may have changed while the panel
+        // was hidden -- `read_rect_updates` skips recomputing it for an invisible panel, so catch up
+        // here. A no-op when nothing actually changed.
+        if let Some(monitor_index) = self.panel_monitor {
+            self.dock_panel_to_monitor(monitor_index);
+        }
         self.set_panel_visible(true);
     }
 }
@@ -414,6 +541,10 @@ impl ApplicationHandler for WindowManagerApp {
 
         if self.render_state.take_panel_close_request() {
             self.set_panel_visible(false);
+        }
+
+        if let Some(delta) = self.render_state.take_panel_resize() {
+            self.apply_panel_resize(delta);
         }
 
         if now.duration_since(self.last_config_poll) >= CONFIG_POLL_INTERVAL {
@@ -547,5 +678,49 @@ impl ApplicationHandler for WindowManagerApp {
                 event_loop.exit();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desired_panel_height_with_no_rows_is_just_the_minimum() {
+        // Header/footer alone (90) is below PANEL_MIN_HEIGHT (180), so the floor wins.
+        assert_eq!(desired_panel_height(0, 2000), PANEL_MIN_HEIGHT);
+    }
+
+    #[test]
+    fn desired_panel_height_with_one_row_fits_its_content() {
+        let expected = PANEL_HEADER_FOOTER_HEIGHT + PANEL_ROW_HEIGHT_ESTIMATE;
+        assert!(
+            expected > PANEL_MIN_HEIGHT,
+            "test assumes one row clears the floor"
+        );
+        assert_eq!(desired_panel_height(1, 2000), expected);
+    }
+
+    #[test]
+    fn desired_panel_height_grows_with_row_count_until_clamped() {
+        let three_rows = desired_panel_height(3, 2000);
+        let six_rows = desired_panel_height(6, 2000);
+        assert!(six_rows > three_rows);
+    }
+
+    #[test]
+    fn desired_panel_height_clamps_at_the_monitor_fraction() {
+        // A huge lint count on a modest monitor should hit the 0.55 ceiling, not keep growing.
+        let monitor_height = 1000;
+        let max_height = (monitor_height as f64 * PANEL_MAX_HEIGHT_FRACTION) as u32;
+
+        assert_eq!(desired_panel_height(500, monitor_height), max_height);
+    }
+
+    #[test]
+    fn desired_panel_height_never_drops_below_the_minimum_on_a_tiny_monitor() {
+        // Even a monitor short enough that 55% of it is under PANEL_MIN_HEIGHT must not make the
+        // clamp panic (min > max) or return something smaller than the floor.
+        assert_eq!(desired_panel_height(0, 100), PANEL_MIN_HEIGHT);
     }
 }
