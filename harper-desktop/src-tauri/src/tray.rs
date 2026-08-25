@@ -5,31 +5,61 @@ use tauri::tray::TrayIconBuilder;
 use tokio::time::sleep;
 use tracing::error;
 
-use tauri::menu::{Menu, MenuBuilder};
+use tauri::menu::{Menu, MenuBuilder, MenuItem};
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::runtime::Runtime as AsyncRuntime;
 
 use crate::highlighter_service::HighlighterService;
 use crate::windows::{open_issue_report, show_editor_window, show_settings_window};
 
+/// The toggle entry's label, phrased as the action it will perform so the label itself tells the
+/// user which state checking is currently in.
+fn toggle_label(is_running: bool) -> &'static str {
+    if is_running {
+        "Turn Off Checking"
+    } else {
+        "Turn On Checking"
+    }
+}
+
 /// Defines the layout of the tray menu.
-fn tray_menu<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<Menu<R>> {
-    MenuBuilder::new(manager)
-        .text("toggle-service", "Toggle Service")
+///
+/// The toggle item is built separately and returned alongside the menu so the status loop can
+/// keep its label in sync with the service state, however the state was changed (tray click,
+/// settings window, or the global shortcut).
+fn tray_menu<R: Runtime, M: Manager<R>>(
+    manager: &M,
+    is_running: bool,
+) -> tauri::Result<(Menu<R>, MenuItem<R>)> {
+    let toggle_item = MenuItem::with_id(
+        manager,
+        "toggle-service",
+        toggle_label(is_running),
+        true,
+        Some("Ctrl+Shift+P"),
+    )?;
+
+    let menu = MenuBuilder::new(manager)
+        .item(&toggle_item)
         .text("open-editor", "Open Editor")
         .text("settings", "Settings")
         .text("report-issue", "Report Issue")
         .text("quit", "Quit")
-        .build()
+        .build()?;
+
+    Ok((menu, toggle_item))
 }
 
 pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     let highlighter_service: State<HighlighterService> = app.state();
     let async_runtime: State<AsyncRuntime> = app.state();
 
+    let is_running = highlighter_service.is_running();
+    let (menu, toggle_item) = tray_menu(app, is_running)?;
+
     let tray_icon = TrayIconBuilder::new()
-        .icon(menu_bar_icon(highlighter_service.is_running())?)
-        .menu(&tray_menu(app)?)
+        .icon(menu_bar_icon(is_running)?)
+        .menu(&menu)
         .on_menu_event(move |app, event| {
             let event_id = event.id().0.as_str();
 
@@ -73,6 +103,10 @@ pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
                 let _ = tray_icon
                     .set_icon(Some(new_icon))
                     .inspect_err(|err| error!("Unable to set new icon: {err}"));
+
+                let _ = toggle_item
+                    .set_text(toggle_label(is_running))
+                    .inspect_err(|err| error!("Unable to update toggle label: {err}"));
             }
         }
     });

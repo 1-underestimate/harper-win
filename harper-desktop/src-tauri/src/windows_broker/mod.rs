@@ -446,22 +446,20 @@ impl UiaReader {
     }
 }
 
-/// Whether Windows reports the foreground session as full-screen or busy.
+/// Whether Windows reports an exclusive full-screen game or a presentation running.
 ///
-/// `QUNS_BUSY` covers full-screen windows generally (an F11 browser video), while the D3D and
-/// presentation states cover games and slide shows specifically.
+/// Deliberately narrow: `QUNS_BUSY` is NOT treated as a pause state, because it is a global
+/// signal that also fires for focus assist / do-not-disturb and for an F11 video playing on a
+/// *different* monitor -- both situations where the user may well be writing in another window
+/// and expects checking to keep working. That false positive silently disabled all highlighting
+/// for anyone watching a full-screen video on a second monitor.
 fn session_is_fullscreen_or_busy() -> bool {
     use windows::Win32::UI::Shell::{
-        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-        SHQueryUserNotificationState,
+        QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
     };
 
     match unsafe { SHQueryUserNotificationState() } {
-        Ok(state) => {
-            state == QUNS_BUSY
-                || state == QUNS_PRESENTATION_MODE
-                || state == QUNS_RUNNING_D3D_FULL_SCREEN
-        }
+        Ok(state) => state == QUNS_PRESENTATION_MODE || state == QUNS_RUNNING_D3D_FULL_SCREEN,
         Err(_) => false,
     }
 }
