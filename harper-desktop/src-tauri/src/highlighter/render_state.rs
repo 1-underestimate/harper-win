@@ -72,6 +72,14 @@ pub struct RenderState {
 
     /// Called when the user disables the rule that produced the selected lint.
     disable_rule: DisableRule,
+
+    /// Top-left corner of the window currently being rendered, in global logical coordinates.
+    ///
+    /// Lint rectangles and the cursor are in global screen space, but each per-monitor overlay
+    /// window paints in its own window-local space. Hit-testing stays global; only painting
+    /// subtracts this origin. Without it, a secondary monitor's window draws every highlight
+    /// shifted by its own position -- onto the wrong monitor.
+    view_origin: egui::Vec2,
 }
 
 impl RenderState {
@@ -90,6 +98,7 @@ impl RenderState {
             ignore_lint,
             add_to_dictionary,
             disable_rule,
+            view_origin: egui::Vec2::ZERO,
         };
         state.set_rects(rects);
         state
@@ -115,6 +124,11 @@ impl RenderState {
     /// disappeared after the latest accessibility read.
     pub fn set_highlighted_lint(&mut self, highlighted_lint: Option<usize>) {
         self.highlighted_lint = highlighted_lint.filter(|index| *index < self.rects.len());
+    }
+
+    /// Sets the global position of the window about to be rendered; see `view_origin`.
+    pub fn set_view_origin(&mut self, view_origin: egui::Vec2) {
+        self.view_origin = view_origin;
     }
 
     /// Centralizes the close behavior so the popup close button only has to clear the selected lint.
@@ -149,13 +163,14 @@ impl RenderState {
     /// regions and clickable regions do not drift apart.
     pub fn render(&mut self, ui: &mut egui::Ui) {
         for positioned_lint in &self.rects {
-            draw_highlight(ui, &positioned_lint.rect, &positioned_lint.lint);
+            let rect = translate_rect(&positioned_lint.rect, self.view_origin);
+            draw_highlight(ui, &rect, &positioned_lint.lint);
         }
 
         if let Some(index) = self.highlighted_lint
             && let Some(positioned_lint) = self.rects.get(index)
         {
-            let rect = positioned_lint.rect;
+            let rect = translate_rect(&positioned_lint.rect, self.view_origin);
             let lint = positioned_lint.lint.clone();
             let source_text = positioned_lint.source_text.clone();
 
@@ -213,6 +228,16 @@ impl RenderState {
                 None => {}
             }
         }
+    }
+}
+
+/// Shifts a global-space rectangle into the current window's local space.
+fn translate_rect(rect: &Rect, view_origin: egui::Vec2) -> Rect {
+    Rect {
+        x: rect.x - view_origin.x as f64,
+        y: rect.y - view_origin.y as f64,
+        width: rect.width,
+        height: rect.height,
     }
 }
 

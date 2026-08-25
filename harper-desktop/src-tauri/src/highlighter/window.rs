@@ -29,6 +29,9 @@ use super::render_state::RenderState;
 pub struct Window {
     inner: Arc<WinitWindow>,
     egui_state: egui_winit::State,
+    /// This window's top-left corner in global logical coordinates, handed to `RenderState` so
+    /// global-space lint rectangles paint in the right place on non-primary monitors.
+    view_origin: egui::Vec2,
     #[cfg(target_os = "windows")]
     renderer: dcomp::Renderer,
     #[cfg(not(target_os = "windows"))]
@@ -72,6 +75,9 @@ impl Window {
         }
 
         let window = Arc::new(event_loop.create_window(attributes)?);
+
+        let logical_position = position.to_logical::<f64>(window.scale_factor());
+        let view_origin = egui::vec2(logical_position.x as f32, logical_position.y as f32);
 
         window.set_outer_position(PhysicalPosition::new(position.x, position.y));
         let _ = window.request_inner_size(PhysicalSize::new(size.width, size.height));
@@ -118,6 +124,7 @@ impl Window {
         Ok(Self {
             inner: window,
             egui_state,
+            view_origin,
             #[cfg(target_os = "windows")]
             renderer,
             #[cfg(not(target_os = "windows"))]
@@ -169,6 +176,8 @@ impl Window {
     }
 
     pub fn render(&mut self, render_state: &mut RenderState) {
+        render_state.set_view_origin(self.view_origin);
+
         let context = self.egui_state.egui_ctx().clone();
         let input = self.egui_state.take_egui_input(&self.inner);
         let output = context.run_ui(input, |ui| {

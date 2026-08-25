@@ -12,6 +12,7 @@
 //! `egui_wgpu::RenderState::create`, `RendererOptions`, resize and lost-surface handling) rather
 //! than inventing new ones.
 
+use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -29,6 +30,19 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window as WinitWindow;
 
 use super::Error;
+
+thread_local! {
+    /// One wgpu instance and egui render state shared by every overlay window on this thread.
+    ///
+    /// egui emits each texture delta once per context, not once per consumer. With a renderer per
+    /// window, only whichever window painted first ever received the font atlas: the other skipped
+    /// every mesh ("Missing texture" -- solid fills sample the atlas too, so nothing drew at all)
+    /// and then panicked the moment a partial glyph update arrived for a texture it had never
+    /// allocated. Sharing the render state (its inner renderer is reference-counted) gives all
+    /// windows one texture store -- the same structure `egui_wgpu::winit::Painter` uses for
+    /// multiple viewports.
+    static SHARED_GPU: RefCell<Option<(wgpu::Instance, RenderState)>> = const { RefCell::new(None) };
+}
 
 /// Drives egui/wgpu rendering for one overlay window through a DirectComposition visual.
 ///
@@ -80,28 +94,51 @@ impl Renderer {
         unsafe { target.SetRoot(&visual) }?;
         unsafe { device.Commit() }?;
 
-        let configuration = WgpuConfiguration {
-            wgpu_setup: WgpuSetup::from_display_handle(event_loop.owned_display_handle()),
-            ..Default::default()
+        let cached_gpu = SHARED_GPU.with_borrow(Clone::clone);
+
+        let (instance, surface, render_state) = match cached_gpu {
+            Some((instance, render_state)) => {
+                // SAFETY: `visual` outlives the surface — both are owned by the `Renderer` this
+                // constructs, and `surface` is dropped no later than `visual` (see the struct doc).
+                let surface = unsafe {
+                    instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(
+                        visual.as_raw(),
+                    ))
+                }
+                .map_err(egui_wgpu::WgpuError::from)?;
+
+                (instance, surface, render_state)
+            }
+            None => {
+                let configuration = WgpuConfiguration {
+                    wgpu_setup: WgpuSetup::from_display_handle(event_loop.owned_display_handle()),
+                    ..Default::default()
+                };
+                let instance = configuration.wgpu_setup.new_instance().await;
+
+                // SAFETY: as above.
+                let surface = unsafe {
+                    instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(
+                        visual.as_raw(),
+                    ))
+                }
+                .map_err(egui_wgpu::WgpuError::from)?;
+
+                let render_state = RenderState::create(
+                    &configuration,
+                    &instance,
+                    Some(&surface),
+                    RendererOptions::default(),
+                )
+                .await?;
+
+                SHARED_GPU.with_borrow_mut(|shared| {
+                    *shared = Some((instance.clone(), render_state.clone()));
+                });
+
+                (instance, surface, render_state)
+            }
         };
-        let instance = configuration.wgpu_setup.new_instance().await;
-
-        // SAFETY: `visual` outlives the surface — both are owned by the `Renderer` this
-        // constructs, and `surface` is dropped no later than `visual` (see the struct doc).
-        let surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(
-                visual.as_raw(),
-            ))
-        }
-        .map_err(egui_wgpu::WgpuError::from)?;
-
-        let render_state = RenderState::create(
-            &configuration,
-            &instance,
-            Some(&surface),
-            RendererOptions::default(),
-        )
-        .await?;
 
         let size = window.inner_size();
         let renderer = Self {
