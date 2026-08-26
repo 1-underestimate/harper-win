@@ -40,6 +40,7 @@ impl Highlighter {
         refresh_config: impl FnMut() + 'static,
     ) -> Result<Self, Error> {
         let context = egui::Context::default();
+        install_avara_font(&context);
         let lint_text: LintText = Box::new(lint_text);
         let ignore_lint: IgnoreLint = Box::new(ignore_lint);
         let add_to_dictionary: AddToDictionary = Box::new(add_to_dictionary);
@@ -76,4 +77,24 @@ impl Highlighter {
     pub fn set_rects(&mut self, rects: Vec<ActionableLint>) {
         self.window_manager.set_rects(rects);
     }
+}
+
+/// Registers Avara (SIL OFL licensed, vendored under `avara/`) as a named font family on the shared
+/// egui context, once, so every highlighter window can opt into it by name via
+/// `egui::FontFamily::Name("Avara".into())`. It is deliberately *not* installed as the default
+/// proportional family: Avara is a display serif meant for the card's title and the panel's
+/// headings, and swapping it in for body/message text would hurt readability at small sizes.
+fn install_avara_font(context: &egui::Context) {
+    const AVARA_TTF: &[u8] = include_bytes!("../../../../avara/Avara-master/Avara.ttf");
+
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "Avara".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(AVARA_TTF)),
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name("Avara".into()),
+        vec!["Avara".to_owned()],
+    );
+    context.set_fonts(fonts);
 }

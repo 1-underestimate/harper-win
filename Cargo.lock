@@ -4202,7 +4202,7 @@ dependencies = [
 
 [[package]]
 name = "harper-desktop"
-version = "2.8.4"
+version = "2.8.5"
 dependencies = [
  "accessibility",
  "accessibility-sys",

@@ -2679,8 +2679,8 @@ Message: |
          | ^~~~~~~ Did you mean to spell `Scullys` this way?
 Suggest:
   - Replace with: “Scull's”
-  - Replace with: “Sculls”
   - Replace with: “Sculley's”
+  - Replace with: “Sculls”
 
 
 
@@ -4831,8 +4831,8 @@ Message: |
          |  ^~~~ Did you mean to spell `Bles` this way?
 Suggest:
   - Replace with: “Bless”
-  - Replace with: “Bales”
-  - Replace with: “Bees”
+  - Replace with: “Bale's”
+  - Replace with: “Bile's”
 
 
 
@@ -4853,8 +4853,8 @@ Message: |
          |      ^~~~ Did you mean to spell `bles` this way?
 Suggest:
   - Replace with: “bless”
-  - Replace with: “bales”
-  - Replace with: “bees”
+  - Replace with: “bale's”
+  - Replace with: “bile's”
 
 
 
@@ -4886,8 +4886,8 @@ Message: |
     3678 | rickeys that clicked full of ice.
          | ^~~~~~~ Did you mean to spell `rickeys` this way?
 Suggest:
-  - Replace with: “rickets”
   - Replace with: “Rickey's”
+  - Replace with: “rickets”
   - Replace with: “rice's”
 
 
@@ -6700,9 +6700,9 @@ Message: |
     5172 | Roosevelt and then to Gad’s Hill, where he bought a sandwich that he didn’t eat,
          |                       ^~~~~ Did you mean to spell `Gad’s` this way?
 Suggest:
+  - Replace with: “Gads”
   - Replace with: “Gab's”
   - Replace with: “Gag's”
-  - Replace with: “Gal's”
 
 
 
@@ -6712,9 +6712,9 @@ Message: |
     5174 | reach Gad’s Hill until noon. Thus far there was no difficulty in accounting for
          |       ^~~~~ Did you mean to spell `Gad’s` this way?
 Suggest:
+  - Replace with: “Gads”
   - Replace with: “Gab's”
   - Replace with: “Gag's”
-  - Replace with: “Gal's”
 
 
 

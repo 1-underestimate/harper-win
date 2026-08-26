@@ -289,6 +289,32 @@ pub(crate) fn is_ei_ie_misspelling(a: &[char], b: &[char]) -> bool {
     found_ei_ie
 }
 
+/// If `shorter` can be produced by deleting exactly one character from `longer`
+/// (case-insensitively), returns that character; otherwise `None`. Used by
+/// [`score_suggestion`] to recognize typos that drop both an apostrophe and one
+/// adjacent vowel, e.g. "dosnt" for "doesn't" (once the apostrophe itself has been
+/// stripped from the candidate, this finds that the dropped letter was the 'e').
+fn single_deletion_char(longer: &[char], shorter: &[char]) -> Option<char> {
+    if longer.len() != shorter.len() + 1 {
+        return None;
+    }
+
+    let mut shorter = shorter.iter().peekable();
+    let mut skipped = None;
+
+    for &lc in longer {
+        if shorter.peek().is_some_and(|sc| lc.eq_ignore_ascii_case(sc)) {
+            shorter.next();
+        } else if skipped.is_none() {
+            skipped = Some(lc);
+        } else {
+            return None;
+        }
+    }
+
+    skipped
+}
+
 /// Scores a possible spelling suggestion based on possible relevance to the user.
 ///
 /// Lower = better.
@@ -313,14 +339,34 @@ fn score_suggestion(misspelled_word: &[char], sug: &FuzzyMatchResult) -> i32 {
         score -= 5;
     }
 
-    // Promote suggestions that differ only by an apostrophe
+    // Promote suggestions that differ only by an apostrophe (optionally alongside one
+    // further dropped *vowel*, e.g. "dosnt" for "doesn't" once the apostrophe is
+    // stripped -- restricted to vowels because that's the actual typo this widening
+    // targets; without it, any single-letter difference qualifies and starts
+    // rewarding coincidental near-misses like "Slaves" -> "slaver's"). Case-
+    // insensitive, since dictionary entries like "I'm" must still match a lowercase
+    // typo like "im" -- `starts_with`/`ends_with` on `char` slices are case-
+    // sensitive, which used to silently drop this whole bonus for any apostrophized
+    // word starting with an uppercase letter.
     let check_apostrophe_diff = |longer: &[char], shorter: &[char]| -> bool {
-        if let Some(pos) = longer.iter().position(|&c| c == '\'' || c == '’') {
-            longer.len() - 1 == shorter.len()
-                && longer.starts_with(&shorter[..pos])
-                && longer.ends_with(&shorter[pos..])
-        } else {
-            false
+        let Some(pos) = longer.iter().position(|&c| c == '\'' || c == '’') else {
+            return false;
+        };
+        let stripped: Vec<char> = longer[..pos]
+            .iter()
+            .chain(&longer[pos + 1..])
+            .copied()
+            .collect();
+        let is_dropped_vowel = |c: char| "aeiouAEIOU".contains(c);
+
+        match stripped.len() as i32 - shorter.len() as i32 {
+            0 => stripped
+                .iter()
+                .zip(shorter)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b)),
+            1 => single_deletion_char(&stripped, shorter).is_some_and(is_dropped_vowel),
+            -1 => single_deletion_char(shorter, &stripped).is_some_and(is_dropped_vowel),
+            _ => false,
         }
     };
 
@@ -335,6 +381,9 @@ fn score_suggestion(misspelled_word: &[char], sug: &FuzzyMatchResult) -> i32 {
             score -= 8
         }
         (-1, true) if check_apostrophe_diff(sug.word, misspelled_word) => score -= 8,
+        // Same idea, but the typo also dropped one letter besides the apostrophe
+        // (e.g. "dosnt" -> "doesn't"). Weaker signal, so a smaller bonus.
+        (-2, true) if check_apostrophe_diff(sug.word, misspelled_word) => score -= 6,
         _ => {} // not a single-character apostrophe difference
     }
 
@@ -589,5 +638,69 @@ mod tests {
     #[test]
     fn missing_apostrophe_childrens_suggests_childrens() {
         assert_suggests_correction("childrens", "children's");
+    }
+
+    /// Assert that `first` is ranked ahead of `second` in the suggestions for
+    /// `misspelled_word`. Used to pin relative ordering, as opposed to
+    /// [`assert_suggests_correction`], which only checks top-3 membership.
+    #[track_caller]
+    fn assert_ranked_before(misspelled_word: &str, first: &str, second: &str) {
+        let results = suggest_correct_spelling_str(
+            misspelled_word,
+            RESULT_LIMIT,
+            MAX_EDIT_DIST,
+            &FstDictionary::curated(),
+        );
+
+        dbg!(&results);
+
+        let first_pos = results
+            .iter()
+            .position(|r| r == first)
+            .unwrap_or_else(|| panic!("\"{first}\" was not suggested for \"{misspelled_word}\""));
+        let second_pos = results
+            .iter()
+            .position(|r| r == second)
+            .unwrap_or_else(|| panic!("\"{second}\" was not suggested for \"{misspelled_word}\""));
+
+        assert!(
+            first_pos < second_pos,
+            "expected \"{first}\" (rank {first_pos}) to be ranked before \"{second}\" (rank {second_pos})"
+        );
+    }
+
+    // Regression test: the apostrophe-diff bonus used a case-sensitive comparison,
+    // so it never fired for capitalized contractions like "I'm" against a lowercase
+    // typo. See `issue_182` above for the capitalized-typo case, which happened to
+    // dodge the bug.
+    #[test]
+    fn im_lowercase_suggests_im() {
+        assert_suggests_correction("im", "I'm");
+    }
+
+    // Regression test: "doesn't" is 2 edits from "dosnt" (a dropped 'e' plus the
+    // missing apostrophe), while the archaic "dost" is only 1 edit away, so "dost"
+    // used to win despite being the far less likely correction.
+    #[test]
+    fn dosnt_prefers_doesnt_over_dost() {
+        assert_ranked_before("dosnt", "doesn't", "dost");
+    }
+
+    // Regression test: "died" is a common word but derived from "die", which used
+    // to disqualify it from the common-word boost, letting the rare proper noun
+    // "dido" (which keeps that boost) outrank it.
+    #[test]
+    fn didd_suggests_did_first() {
+        // A proper-noun penalty that would also rank "died" above "dido" was tried and reverted:
+        // it degraded correct proper-noun corrections elsewhere (Lawd -> Lord became Lori in the
+        // Gatsby snapshot). Only the top suggestion is pinned here.
+        let results = suggest_correct_spelling_str(
+            "didd",
+            RESULT_LIMIT,
+            MAX_EDIT_DIST,
+            &FstDictionary::curated(),
+        );
+
+        assert_eq!(results.first(), Some(&"did".to_string()));
     }
 }

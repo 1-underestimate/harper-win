@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/* Display face for settings headings/wordmark; body copy stays on the system sans stack. */
+@font-face {
+	font-family: "Avara";
+	src: url("/fonts/Avara.ttf") format("truetype");
+	font-display: swap;
+}
+
 @layer base {
 	html,
 	body {

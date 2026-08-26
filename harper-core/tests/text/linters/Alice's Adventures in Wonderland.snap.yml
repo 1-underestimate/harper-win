@@ -2164,8 +2164,8 @@ Message: |
          |   ^~~ Did you mean to spell `Tis` this way?
 Suggest:
   - Replace with: “This”
-  - Replace with: “T's”
   - Replace with: “Ti's”
+  - Replace with: “T's”
 
 
 
@@ -2810,8 +2810,8 @@ Message: |
          |                        ^~~ Did you mean to spell `Tis` this way?
 Suggest:
   - Replace with: “This”
-  - Replace with: “T's”
   - Replace with: “Ti's”
+  - Replace with: “T's”
 
 
 
@@ -2837,8 +2837,8 @@ Message: |
          |     ^~~ Did you mean to spell `Tis` this way?
 Suggest:
   - Replace with: “This”
-  - Replace with: “T's”
   - Replace with: “Ti's”
+  - Replace with: “T's”
 
 
 

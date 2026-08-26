@@ -1,0 +1,6 @@
+# Only the font binaries and license/provenance are needed to build; the type-design
+# sources and web specimen from the upstream Avara repo stay out of history.
+Avara-master/source/
+Avara-master/webspecimen/
+Avara-master/webspecimen.zip
+Avara-master/documentation/

@@ -16,6 +16,33 @@ const CARD_OFFSET_Y: f32 = 8.0;
 const HEADER_HEIGHT: f32 = 46.0;
 const FOOTER_HEIGHT: f32 = 43.0;
 
+/// Corner-radius system shared by the card and the problems panel: outer surfaces (the card, the
+/// panel, and their header/footer bands) round to 10px; buttons and other inner controls round to
+/// 6px. Two values, reused everywhere, is what keeps the chrome reading as one designed system
+/// instead of whatever radius each prototype element happened to get. Pill-shaped badges are exempt
+/// -- they need a radius at least half their height to read as a capsule, not a rounded rectangle.
+const RADIUS_OUTER: u8 = 10;
+const RADIUS_INNER: u8 = 6;
+
+/// Padding scale shared by the card and the panel: 12px between chrome bands and around a section's
+/// content, 8px between related elements within a section, 4px within a tight cluster (e.g. a small
+/// button's own vertical padding).
+const PAD_LG: i8 = 12;
+const PAD_MD: i8 = 8;
+const PAD_SM: i8 = 4;
+
+/// Card chrome (light theme): one hairline weight for both the card's outer border and the divider
+/// between its header/body/footer bands, at a low enough contrast to read as a seam rather than a
+/// drawn line. Header and footer render with no border of their own (see `render_popover_header`) --
+/// they used to carry a full `Frame::stroke`, which doubled up with the outer card border on the
+/// three edges they share, drawing a visibly thicker "boxed" line exactly where a clean edge should
+/// have been.
+const CARD_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xff, 0xfd, 0xfa);
+const CARD_BORDER: egui::Color32 =
+    egui::Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 26);
+const CARD_DIVIDER: egui::Color32 =
+    egui::Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 15);
+
 /// Longest a suggestion button label is allowed to get before panel rows are truncated.
 const SUGGESTION_LABEL_MAX_CHARS: usize = 40;
 
@@ -30,9 +57,9 @@ const PANEL_MAX_SUGGESTIONS: usize = 3;
 const PANEL_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x1e, 0x24);
 const PANEL_HEADER_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x15, 0x16, 0x1b);
 const PANEL_BORDER: egui::Color32 =
-    egui::Color32::from_rgba_unmultiplied_const(0xff, 0xff, 0xff, 18);
+    egui::Color32::from_rgba_unmultiplied_const(0xff, 0xff, 0xff, 24);
 const PANEL_ROW_DIVIDER: egui::Color32 =
-    egui::Color32::from_rgba_unmultiplied_const(0xff, 0xff, 0xff, 10);
+    egui::Color32::from_rgba_unmultiplied_const(0xff, 0xff, 0xff, 14);
 const PANEL_TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(0xf3, 0xf4, 0xf6);
 const PANEL_TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(0x9c, 0xa3, 0xaf);
 
@@ -338,8 +365,18 @@ impl RenderState {
         let panel_response = egui::Frame::new()
             .fill(PANEL_BACKGROUND)
             .stroke(egui::Stroke::new(1.0_f32, PANEL_BORDER))
-            .corner_radius(egui::CornerRadius::same(12))
+            .corner_radius(RADIUS_OUTER)
             .inner_margin(egui::Margin::same(0))
+            // Soft elevation instead of a hard edge. The panel's native window (sized in
+            // window_manager.rs, outside this module) currently fits this frame exactly, so any
+            // blur that would bleed past the frame edge is clipped by the window bounds until that
+            // window reserves margin for it.
+            .shadow(egui::Shadow {
+                offset: [0, 10],
+                blur: 24,
+                spread: 0,
+                color: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 80),
+            })
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 ui.set_max_width(ui.available_width());
@@ -706,18 +743,15 @@ fn render_lint_card(
             let mut action = None;
 
             egui::Frame::new()
-                .fill(hex(0xff, 0xfd, 0xfa))
-                .stroke(egui::Stroke::new(
-                    1.0_f32,
-                    egui::Color32::from_rgba_unmultiplied(0, 0, 0, 20),
-                ))
-                .corner_radius(egui::CornerRadius::same(12))
+                .fill(CARD_BACKGROUND)
+                .stroke(egui::Stroke::new(1.0_f32, CARD_BORDER))
+                .corner_radius(RADIUS_OUTER)
                 .inner_margin(egui::Margin::same(0))
                 .shadow(egui::Shadow {
                     offset: [0, 14],
-                    blur: 32,
+                    blur: 34,
                     spread: 0,
-                    color: egui::Color32::from_rgba_unmultiplied(20, 12, 2, 56),
+                    color: egui::Color32::from_rgba_unmultiplied(20, 12, 2, 42),
                 })
                 .show(ui, |ui| {
                     ui.set_width(CARD_WIDTH);
@@ -735,28 +769,26 @@ fn render_lint_card(
 
 /// Renders the panel's title bar: "Problems", a lint-count badge, and a close button.
 fn render_panel_header(ui: &mut egui::Ui, count: usize, close_clicked: &mut bool) {
-    egui::Frame::new()
+    // No border of its own -- see the `CARD_BORDER` doc comment for why a full `Frame::stroke` on a
+    // band nested inside an already-stroked outer frame doubles up the shared edges. A single
+    // hairline divider is painted below instead.
+    let header = egui::Frame::new()
         .fill(PANEL_HEADER_BACKGROUND)
-        .stroke(egui::Stroke::new(1.0_f32, PANEL_BORDER))
-        .corner_radius(egui::CornerRadius {
-            nw: 12,
-            ne: 12,
-            sw: 0,
-            se: 0,
-        })
-        .inner_margin(egui::Margin::symmetric(14, 10))
+        .corner_radius(top_rounded(RADIUS_OUTER))
+        .inner_margin(egui::Margin::symmetric(PAD_LG, PAD_MD))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new("Problems")
                         .strong()
                         .size(14.0)
+                        .family(avara())
                         .color(PANEL_TEXT_PRIMARY),
                 );
 
                 egui::Frame::new()
                     .fill(egui::Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 20))
-                    .corner_radius(egui::CornerRadius::same(20))
+                    .corner_radius(egui::CornerRadius::same(20)) // capsule pill, not the outer/inner scale
                     .inner_margin(egui::Margin::symmetric(7, 2))
                     .show(ui, |ui| {
                         ui.label(
@@ -767,18 +799,25 @@ fn render_panel_header(ui: &mut egui::Ui, count: usize, close_clicked: &mut bool
                     });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(ui, Glyph::Close, "Close the problems panel.").clicked() {
+                    if icon_button(ui, Glyph::Close, "Close the problems panel.", true).clicked() {
                         *close_clicked = true;
                     }
                 });
             });
         });
+
+    ui.painter().hline(
+        header.response.rect.x_range(),
+        header.response.rect.bottom(),
+        egui::Stroke::new(1.0_f32, PANEL_BORDER),
+    );
 }
 
 /// Renders the keyboard-shortcut cheat sheet pinned to the bottom of the panel.
 fn render_panel_footer(ui: &mut egui::Ui) {
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(14, 8))
+    let footer = egui::Frame::new()
+        .corner_radius(bottom_rounded(RADIUS_OUTER))
+        .inner_margin(egui::Margin::symmetric(PAD_LG, PAD_MD))
         .show(ui, |ui| {
             ui.label(
                 // Plain ASCII: egui's default font has no arrow glyphs, so U+2191/U+2193 rendered
@@ -791,6 +830,12 @@ fn render_panel_footer(ui: &mut egui::Ui) {
                 .color(PANEL_TEXT_MUTED),
             );
         });
+
+    ui.painter().hline(
+        footer.response.rect.x_range(),
+        footer.response.rect.top(),
+        egui::Stroke::new(1.0_f32, PANEL_BORDER),
+    );
 }
 
 /// Renders one lint as a panel row: a colored accent bar, the rule name, the message, and buttons
@@ -816,7 +861,7 @@ fn render_panel_row(
         } else {
             egui::Color32::TRANSPARENT
         })
-        .inner_margin(egui::Margin::symmetric(16, 10))
+        .inner_margin(egui::Margin::same(PAD_LG))
         .show(ui, |ui| {
             ui.set_max_width(ui.available_width());
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
@@ -830,6 +875,7 @@ fn render_panel_row(
                         egui::RichText::new(row.rule_name.to_uppercase())
                             .strong()
                             .size(10.0)
+                            .family(avara())
                             .color(PANEL_TEXT_MUTED),
                     );
                 })
@@ -858,8 +904,14 @@ fn render_panel_row(
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
 
-                    for suggestion in row.lint.suggestions.iter().take(PANEL_MAX_SUGGESTIONS) {
-                        if panel_suggestion_button(ui, suggestion, accent).clicked() {
+                    for (index, suggestion) in row
+                        .lint
+                        .suggestions
+                        .iter()
+                        .take(PANEL_MAX_SUGGESTIONS)
+                        .enumerate()
+                    {
+                        if panel_suggestion_button(ui, suggestion, accent, index == 0).clicked() {
                             *action = Some((
                                 row.index,
                                 LintCardAction::ApplySuggestion(suggestion.clone()),
@@ -902,28 +954,39 @@ fn render_panel_row(
     }
 }
 
-/// Renders a suggestion as a small panel button, reusing the card's per-suggestion label logic.
+/// Renders a suggestion as a small panel button, reusing the card's per-suggestion label logic. The
+/// first (default) suggestion is `primary`: filled with a muted version of the lint's accent color
+/// and light text, so the one-click fix reads as the obvious action. Any further suggestions render
+/// as ghost buttons with a neutral hairline border -- not one tinted by the lint's accent -- so they
+/// read as alternatives rather than equally-weighted choices. `suggestion_option` makes the same
+/// primary/secondary distinction for the card.
 fn panel_suggestion_button(
     ui: &mut egui::Ui,
     suggestion: &Suggestion,
     accent: egui::Color32,
+    primary: bool,
 ) -> egui::Response {
+    let (fill, text_color, stroke) = if primary {
+        (muted_accent(accent), PANEL_TEXT_PRIMARY, egui::Stroke::NONE)
+    } else {
+        (
+            egui::Color32::TRANSPARENT,
+            PANEL_TEXT_MUTED,
+            egui::Stroke::new(1.0_f32, PANEL_BORDER),
+        )
+    };
+
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
         ui.add(
             egui::Button::new(
                 egui::RichText::new(suggestion_label(suggestion))
                     .size(12.0)
-                    .color(PANEL_TEXT_PRIMARY),
+                    .color(text_color),
             )
-            .fill(egui::Color32::from_rgba_unmultiplied(
-                accent.r(),
-                accent.g(),
-                accent.b(),
-                46,
-            ))
-            .stroke(egui::Stroke::NONE)
-            .corner_radius(egui::CornerRadius::same(6)),
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(RADIUS_INNER),
         )
     })
     .inner
@@ -941,7 +1004,7 @@ fn panel_ghost_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
             )
             .fill(egui::Color32::TRANSPARENT)
             .stroke(egui::Stroke::new(1.0_f32, PANEL_BORDER))
-            .corner_radius(egui::CornerRadius::same(6)),
+            .corner_radius(RADIUS_INNER),
         )
     })
     .inner
@@ -967,35 +1030,37 @@ fn truncate_label(text: &str, max_chars: usize) -> String {
 fn render_popover_header(ui: &mut egui::Ui, lint: &Lint, action: &mut Option<LintCardAction>) {
     let style = popup_style_for_lint_kind(lint.lint_kind);
 
-    egui::Frame::new()
-        .fill(blend(style.background, hex(0xff, 0xfd, 0xfa), 0.42))
-        .stroke(egui::Stroke::new(
-            1.0_f32,
-            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 15),
-        ))
-        .corner_radius(egui::CornerRadius {
-            nw: 12,
-            ne: 12,
-            sw: 0,
-            se: 0,
-        })
-        .inner_margin(egui::Margin::symmetric(10, 10))
+    // No border of its own -- see the `CARD_BORDER` doc comment. A single hairline divider is
+    // painted below instead of stroking this band's full perimeter, which would double up with the
+    // outer card border on the top/left/right edges they share.
+    let header = egui::Frame::new()
+        .fill(blend(style.background, CARD_BACKGROUND, 0.42))
+        .corner_radius(top_rounded(RADIUS_OUTER))
+        .inner_margin(egui::Margin::symmetric(PAD_LG, PAD_MD))
         .show(ui, |ui| {
-            ui.set_width(CARD_WIDTH - 20.0);
-            ui.set_height(HEADER_HEIGHT - 20.0);
+            ui.set_width(CARD_WIDTH - 24.0);
+            ui.set_height(HEADER_HEIGHT - 16.0);
             ui.horizontal(|ui| {
                 lint_kind_badge(ui, lint, style);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(ui, Glyph::Close, "Close this suggestion popup.").clicked() {
+                    if icon_button(ui, Glyph::Close, "Close this suggestion popup.", false)
+                        .clicked()
+                    {
                         *action = Some(LintCardAction::Close);
                     }
-                    icon_button(ui, Glyph::Settings, "Open Harper settings.");
-                    if icon_button(ui, Glyph::Disable, "Disable this rule.").clicked() {
+                    icon_button(ui, Glyph::Settings, "Open Harper settings.", false);
+                    if icon_button(ui, Glyph::Disable, "Disable this rule.", false).clicked() {
                         *action = Some(LintCardAction::DisableRule);
                     }
                 });
             });
         });
+
+    ui.painter().hline(
+        header.response.rect.x_range(),
+        header.response.rect.bottom(),
+        egui::Stroke::new(1.0_f32, CARD_DIVIDER),
+    );
 }
 
 /// Renders the markdown explanation and horizontal suggestion chip row from the prototype body.
@@ -1006,17 +1071,17 @@ fn render_popover_body(
     action: &mut Option<LintCardAction>,
 ) {
     egui::Frame::new()
-        .fill(hex(0xff, 0xfd, 0xfa))
-        .inner_margin(egui::Margin::symmetric(16, 12))
+        .fill(CARD_BACKGROUND)
+        .inner_margin(egui::Margin::same(PAD_LG))
         .show(ui, |ui| {
-            ui.set_width(CARD_WIDTH - 32.0);
+            ui.set_width(CARD_WIDTH - 24.0);
             ui.set_min_height(CARD_HEIGHT - HEADER_HEIGHT - FOOTER_HEIGHT - 24.0);
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
 
             render_lint_message(ui, markdown_cache, &lint.message);
 
             if !lint.suggestions.is_empty() {
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
 
@@ -1038,15 +1103,15 @@ fn render_popover_footer(
     source_text: &str,
     action: &mut Option<LintCardAction>,
 ) {
-    egui::Frame::new()
+    // No border of its own -- see the `CARD_BORDER` doc comment. A single hairline divider is
+    // painted above instead of stroking this band's full perimeter, which would double up with the
+    // outer card border on the bottom/left/right edges they share.
+    let footer = egui::Frame::new()
         .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 5))
-        .stroke(egui::Stroke::new(
-            1.0_f32,
-            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 15),
-        ))
-        .inner_margin(egui::Margin::symmetric(10, 8))
+        .corner_radius(bottom_rounded(RADIUS_OUTER))
+        .inner_margin(egui::Margin::symmetric(PAD_LG, PAD_MD))
         .show(ui, |ui| {
-            ui.set_width(CARD_WIDTH - 20.0);
+            ui.set_width(CARD_WIDTH - 24.0);
             ui.set_height(FOOTER_HEIGHT - 16.0);
             ui.horizontal(|ui| {
                 if is_spelling_kind(lint.lint_kind) {
@@ -1070,6 +1135,12 @@ fn render_popover_footer(
                 });
             });
         });
+
+    ui.painter().hline(
+        footer.response.rect.x_range(),
+        footer.response.rect.top(),
+        egui::Stroke::new(1.0_f32, CARD_DIVIDER),
+    );
 }
 
 /// Renders Harper's markdown-formatted lint message in the popup instead of showing raw markdown
@@ -1091,8 +1162,8 @@ fn render_lint_message(ui: &mut egui::Ui, cache: &mut CommonMarkCache, message: 
 fn lint_kind_badge(ui: &mut egui::Ui, lint: &Lint, style: PopupStyle) {
     egui::Frame::new()
         .fill(style.background)
-        .corner_radius(egui::CornerRadius::same(20))
-        .inner_margin(egui::Margin::symmetric(8, 3))
+        .corner_radius(egui::CornerRadius::same(20)) // capsule pill, not the outer/inner scale
+        .inner_margin(egui::Margin::symmetric(PAD_MD, PAD_SM))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
@@ -1104,6 +1175,7 @@ fn lint_kind_badge(ui: &mut egui::Ui, lint: &Lint, style: PopupStyle) {
                     egui::RichText::new(lint.lint_kind.to_string().to_uppercase())
                         .strong()
                         .size(11.0_f32)
+                        .family(avara())
                         .color(style.foreground),
                 );
             });
@@ -1111,31 +1183,34 @@ fn lint_kind_badge(ui: &mut egui::Ui, lint: &Lint, style: PopupStyle) {
 }
 
 /// Renders a suggestion as a compact button so later replacement behavior can attach to one place.
+///
+/// The first (default) suggestion is `primary`: filled with a muted, desaturated version of the
+/// lint's accent color and light text, so it reads as the obvious one-click fix. Any other
+/// suggestions render as ghost buttons -- a neutral hairline border instead of one tinted by the
+/// lint's accent color -- so a handful of alternatives don't compete with the primary suggestion for
+/// attention. `panel_suggestion_button` makes the same distinction for the problems panel.
 fn suggestion_option(
     ui: &mut egui::Ui,
     lint_kind: LintKind,
     suggestion: &Suggestion,
     primary: bool,
 ) -> egui::Response {
-    let lint_color = lint_kind_color32(lint_kind);
-    let fill = if primary {
-        lint_color
+    let (fill, text_color, stroke) = if primary {
+        (
+            muted_accent(lint_kind_color32(lint_kind)),
+            CARD_BACKGROUND,
+            egui::Stroke::NONE,
+        )
     } else {
-        blend(lint_color, hex(0xff, 0xfd, 0xfa), 0.88)
-    };
-    let text_color = if primary {
-        hex(0xff, 0xfd, 0xfa)
-    } else {
-        hex(0x0a, 0x0a, 0x0a)
-    };
-    let stroke = if primary {
-        egui::Stroke::NONE
-    } else {
-        egui::Stroke::new(1.0_f32, blend(lint_color, hex(0xff, 0xfd, 0xfa), 0.64))
+        (
+            egui::Color32::TRANSPARENT,
+            hex(0x37, 0x41, 0x51),
+            egui::Stroke::new(1.0_f32, CARD_BORDER),
+        )
     };
 
     ui.scope(|ui| {
-        ui.spacing_mut().button_padding = egui::vec2(16.0, 10.0);
+        ui.spacing_mut().button_padding = egui::vec2(16.0, 8.0);
         let stroke_width = stroke.width;
         ui.visuals_mut().widgets.inactive.expansion = 0.0;
         ui.visuals_mut().widgets.hovered.expansion = 0.0;
@@ -1151,7 +1226,7 @@ fn suggestion_option(
         )
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(egui::CornerRadius::same(8))
+        .corner_radius(RADIUS_INNER)
         .min_size(egui::vec2(0.0, 38.0));
 
         hover_text(ui.add(button), suggestion_hover_text(suggestion))
@@ -1161,20 +1236,39 @@ fn suggestion_option(
 
 /// Renders the prototype's square icon-only controls without coupling their visual treatment to any
 /// behavior beyond the response returned to the caller.
-fn icon_button(ui: &mut egui::Ui, glyph: Glyph, text: &str) -> egui::Response {
+///
+/// `on_dark` swaps in the panel's light-on-dark colors. The card's light-theme colors (a dark icon
+/// that darkens further on hover) rendered the problems panel's only header icon nearly invisible
+/// against its near-black background -- both idle and hovered.
+fn icon_button(ui: &mut egui::Ui, glyph: Glyph, text: &str, on_dark: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+
+    let (idle_color, hover_color, hover_background) = if on_dark {
+        (
+            PANEL_TEXT_MUTED,
+            PANEL_TEXT_PRIMARY,
+            egui::Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 20),
+        )
+    } else {
+        (
+            hex(0x6b, 0x72, 0x80),
+            hex(0x00, 0x00, 0x00),
+            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 15),
+        )
+    };
     let background = if response.hovered() {
-        egui::Color32::from_rgba_unmultiplied(0, 0, 0, 15)
+        hover_background
     } else {
         egui::Color32::TRANSPARENT
     };
     let color = if response.hovered() {
-        hex(0x00, 0x00, 0x00)
+        hover_color
     } else {
-        hex(0x6b, 0x72, 0x80)
+        idle_color
     };
 
-    ui.painter().rect_filled(rect, 6.0, background);
+    ui.painter()
+        .rect_filled(rect, f32::from(RADIUS_INNER), background);
     draw_glyph(ui, rect.shrink(6.0), glyph, color);
 
     hover_text(response, text)
@@ -1194,7 +1288,7 @@ fn ghost_button(
     };
 
     ui.scope(|ui| {
-        ui.spacing_mut().button_padding = egui::vec2(8.0, 6.0);
+        ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
         let response = ui.add(
             egui::Button::new(
                 egui::RichText::new(label)
@@ -1203,7 +1297,7 @@ fn ghost_button(
             )
             .fill(egui::Color32::TRANSPARENT)
             .stroke(egui::Stroke::NONE)
-            .corner_radius(egui::CornerRadius::same(6)),
+            .corner_radius(RADIUS_INNER),
         );
 
         hover_text(response, text)
@@ -1218,18 +1312,15 @@ fn hover_text(response: egui::Response, hover_text: impl Into<String>) -> egui::
     let mut tooltip = egui::Tooltip::for_enabled(&response);
     tooltip.popup = tooltip.popup.frame(
         egui::Frame::new()
-            .fill(hex(0xff, 0xfd, 0xfa))
-            .stroke(egui::Stroke::new(
-                1.0_f32,
-                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 20),
-            ))
-            .corner_radius(egui::CornerRadius::same(8))
-            .inner_margin(egui::Margin::symmetric(8, 6))
+            .fill(CARD_BACKGROUND)
+            .stroke(egui::Stroke::new(1.0_f32, CARD_BORDER))
+            .corner_radius(RADIUS_OUTER)
+            .inner_margin(egui::Margin::symmetric(PAD_MD, PAD_SM))
             .shadow(egui::Shadow {
                 offset: [0, 8],
                 blur: 18,
                 spread: 0,
-                color: egui::Color32::from_rgba_unmultiplied(20, 12, 2, 42),
+                color: egui::Color32::from_rgba_unmultiplied(20, 12, 2, 36),
             }),
     );
     tooltip.show(|ui| {
@@ -1434,6 +1525,48 @@ fn lint_kind_color32(lint_kind: LintKind) -> egui::Color32 {
 
 fn hex(r: u8, g: u8, b: u8) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
+}
+
+/// Names the "Avara" font family installed once on the shared egui context by
+/// `install_avara_font` in `highlighter/mod.rs`. Used only for the card's title and the panel's
+/// headings; everything else stays on egui's default proportional family. Not a `const` because
+/// `FontFamily::Name` wraps an `Arc<str>`.
+fn avara() -> egui::FontFamily {
+    egui::FontFamily::Name("Avara".into())
+}
+
+/// Desaturates and darkens a lint-kind accent color into something a filled button can wear.
+/// `lint_kind_color` picks vivid, maximally distinct hues meant for a 2px underline; used verbatim
+/// as a large filled surface they read as neon rather than as a deliberate UI accent.
+fn muted_accent(color: egui::Color32) -> egui::Color32 {
+    let [r, g, b, _] = color.to_array();
+    let luminance = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
+    let gray = egui::Color32::from_gray(luminance.round() as u8);
+
+    blend(blend(color, gray, 0.35), egui::Color32::BLACK, 0.12)
+}
+
+/// Corner radius for a chrome band pinned to the top of a rounded container (the card and panel
+/// headers): its top corners follow the outer radius, its bottom corners stay square so it meets
+/// flush with the divider painted directly beneath it.
+fn top_rounded(radius: u8) -> egui::CornerRadius {
+    egui::CornerRadius {
+        nw: radius,
+        ne: radius,
+        sw: 0,
+        se: 0,
+    }
+}
+
+/// Corner radius for a chrome band pinned to the bottom of a rounded container (the card and panel
+/// footers). See `top_rounded`.
+fn bottom_rounded(radius: u8) -> egui::CornerRadius {
+    egui::CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: radius,
+        se: radius,
+    }
 }
 
 fn blend(from: egui::Color32, to: egui::Color32, to_weight: f32) -> egui::Color32 {
