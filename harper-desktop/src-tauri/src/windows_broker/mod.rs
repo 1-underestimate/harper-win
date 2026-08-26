@@ -347,24 +347,27 @@ impl UiaReader {
         };
 
         let mut lints = Vec::new();
+        // Counts, not per-lint spam: a page with many drops for the same reason should still log
+        // one line, not one line per lint.
+        let mut drop_reasons: BTreeMap<&'static str, usize> = BTreeMap::new();
 
         for (rule_name, rule_lints) in lint_text(&text) {
             for lint in rule_lints {
-                if let Some(rect) = text_range::rect_for_span(&document_range, &text, lint.span) {
-                    lints.push(SnapshotLint {
+                match text_range::rect_for_span(&document_range, &text, lint.span) {
+                    Some(rect) => lints.push(SnapshotLint {
                         rect,
                         rule_name: rule_name.clone(),
                         lint,
-                    });
+                    }),
+                    None => {
+                        let reason = text_range::take_last_failure().unwrap_or("unknown");
+                        *drop_reasons.entry(reason).or_insert(0) += 1;
+                    }
                 }
             }
         }
 
-        self.log_status(format!(
-            "focused: {executable_name} -> reading OK ({} chars, {} lints)",
-            text.chars().count(),
-            lints.len()
-        ));
+        self.log_status(status_line(&executable_name, &text, &lints, &drop_reasons));
 
         self.snapshot = Some(Snapshot {
             taken_at: Instant::now(),
@@ -507,6 +510,38 @@ fn session_is_fullscreen_or_busy() -> bool {
     }
 }
 
+/// The transition-log line for a successful document read.
+///
+/// Zero-drop reads keep the original wording exactly, so a document that has always resolved
+/// cleanly never adds a transition to the (change-only) debug log.
+fn status_line(
+    executable_name: &str,
+    text: &str,
+    lints: &[SnapshotLint],
+    drop_reasons: &BTreeMap<&'static str, usize>,
+) -> String {
+    let chars = text.chars().count();
+    let lint_count = lints.len();
+    let dropped: usize = drop_reasons.values().sum();
+
+    if dropped == 0 {
+        return format!(
+            "focused: {executable_name} -> reading OK ({chars} chars, {lint_count} lints)"
+        );
+    }
+
+    let reasons = drop_reasons
+        .iter()
+        .map(|(reason, count)| format!("{reason} x{count}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    format!(
+        "focused: {executable_name} -> reading OK ({chars} chars, {lint_count} lints, \
+         {dropped} without screen rects: {reasons})"
+    )
+}
+
 fn frame_changed(previous: Rect, current: Rect) -> bool {
     !nearly_equal(previous.x, current.x)
         || !nearly_equal(previous.y, current.y)
@@ -529,5 +564,30 @@ mod tests {
         assert!(!frame_changed(base, Rect::new(10.4, 20.0, 100.0, 40.0)));
         assert!(frame_changed(base, Rect::new(12.0, 20.0, 100.0, 40.0)));
         assert!(frame_changed(base, Rect::new(10.0, 20.0, 100.0, 48.0)));
+    }
+
+    #[test]
+    fn status_line_keeps_original_wording_when_nothing_dropped() {
+        let line = status_line("notepad.exe", "hello", &[], &BTreeMap::new());
+
+        assert_eq!(
+            line,
+            "focused: notepad.exe -> reading OK (5 chars, 0 lints)"
+        );
+    }
+
+    #[test]
+    fn status_line_folds_drop_counts_by_reason() {
+        let mut drop_reasons = BTreeMap::new();
+        drop_reasons.insert("no candidate offsets verified", 2);
+        drop_reasons.insert("rect empty/offscreen", 1);
+
+        let line = status_line("notepad.exe", "hello", &[], &drop_reasons);
+
+        assert_eq!(
+            line,
+            "focused: notepad.exe -> reading OK (5 chars, 0 lints, 3 without screen rects: \
+             no candidate offsets verified x2, rect empty/offscreen x1)"
+        );
     }
 }

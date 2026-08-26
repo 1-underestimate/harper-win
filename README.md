@@ -18,6 +18,9 @@ This fork adds the Windows one.
 - **Grammar checking inside other apps.** Type in Notepad, Edge, Chrome, Slack, or Discord and
   Harper underlines problems in place. Click an underline for the suggestion card; accept it and
   the text is fixed where you're writing, with the app's own undo history intact.
+- **Check everywhere, or per app.** Brave, Firefox, Edge, Chrome, Slack, Discord, Word, Outlook,
+  VS Code and Notepad are on by default; a "Check every application" toggle covers the rest, with
+  per-app opt-out.
 - **A settings window.** Pick which applications Harper watches, manage your dictionary, choose a
   dialect, and turn individual rules on or off.
 - **A Markdown editor** with Harper built in.

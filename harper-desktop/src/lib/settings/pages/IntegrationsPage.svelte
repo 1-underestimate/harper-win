@@ -16,7 +16,15 @@ let isIntegrationsSaving = false;
 let appPickerOpen = false;
 let newBundleId = '';
 
+// Wildcard row (stored in the same integrations list) meaning "check every application".
+const ALL_APPLICATIONS_ID = '*';
+
 $: existingBundleIds = integrations.map((integration) => integration.bundle_id);
+$: allAppsIntegration = integrations.find(
+	(integration) => integration.bundle_id === ALL_APPLICATIONS_ID,
+);
+$: isAllAppsEnabled = allAppsIntegration?.enabled ?? false;
+$: visibleIntegrationApps = integrationApps.filter((app) => app.bundle_id !== ALL_APPLICATIONS_ID);
 
 onMount(() => {
 	void loadIntegrations();
@@ -125,9 +133,43 @@ function closeAppPicker() {
 	appPickerOpen = false;
 	newBundleId = '';
 }
+
+async function toggleAllApplications() {
+	if (isAllAppsEnabled) {
+		await setIntegrationEnabled(ALL_APPLICATIONS_ID, false);
+	} else if (allAppsIntegration) {
+		await setIntegrationEnabled(ALL_APPLICATIONS_ID, true);
+	} else {
+		await addIntegration(ALL_APPLICATIONS_ID);
+	}
+}
 </script>
 
 <section>
+  <div class="stanza">
+    <div class="eyebrow">Check everywhere</div>
+    <div class="row top">
+      <div>
+        <strong>Check every application</strong>
+        <p>Underline problems in any app you type in. Apps you disable below stay off.</p>
+      </div>
+      <button
+        class:checked={isAllAppsEnabled}
+        class="toggle"
+        type="button"
+        role="switch"
+        disabled={isIntegrationsLoading || isIntegrationsSaving}
+        aria-checked={isAllAppsEnabled}
+        aria-label="Toggle check every application"
+        on:click={toggleAllApplications}
+      >
+        <span></span>
+      </button>
+    </div>
+  </div>
+
+  <div class="divider"></div>
+
   <div class="stanza">
     <div class="eyebrow">Selected apps</div>
     <p class="section-copy">Harper will only watch the apps you enable here.</p>
@@ -141,10 +183,10 @@ function closeAppPicker() {
     {/if}
 
     <div class="list-card">
-      {#if !isIntegrationsLoading && integrationApps.length === 0}
+      {#if !isIntegrationsLoading && visibleIntegrationApps.length === 0}
         <div class="empty">No configured app integrations.</div>
       {:else}
-        {#each integrationApps as app}
+        {#each visibleIntegrationApps as app}
           <div class="app-row">
             <AppIcon bundleId={app.bundle_id} name={app.name} />
             <div class="grow">

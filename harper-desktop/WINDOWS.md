@@ -53,6 +53,9 @@ window's unused redirection surface can't show through) and skips the taskbar.
 
 ### Everything else
 
+- **Check everywhere.** Settings -> Integrations has a "Check every application" toggle
+  (Grammarly's model); an explicitly disabled app row still wins, so individual apps can be opted
+  out. Stored as a `*` row in the ordinary integrations list, so config and IPC needed no changes.
 - **App catalog.** The integrations picker enumerates Start Menu shortcuts (`.lnk` → `IShellLinkW`)
   and merges in a curated list so Store-delivered apps with execution aliases (Windows 11 Notepad)
   are still offered. Icons come from `ExtractIconExW` → GDI → PNG.
