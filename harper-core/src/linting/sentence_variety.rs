@@ -23,7 +23,7 @@ impl Linter for SentenceVariety {
         let mut lints = Vec::new();
 
         let sentences: Vec<_> = document.iter_sentences().collect();
-        if sentences.len() < 4 {
+        if sentences.len() < 2 {
             return lints;
         }
 
@@ -116,20 +116,14 @@ impl Linter for SentenceVariety {
         }
 
         // --- 3. Detect very short sentence followed by very long, or vice versa ---
-        for window in word_counts.windows(2) {
+        for (idx, window) in word_counts.windows(2).enumerate() {
             if (window[0] as f64 / window[1] as f64 > 5.0 && window[0] >= 3)
                 || (window[1] as f64 / window[0] as f64 > 5.0 && window[1] >= 3)
             {
-                let idx = word_counts
-                    .windows(2)
-                    .position(|w| w == window)
-                    .unwrap_or(0);
                 if idx < sentences.len() - 1 {
-                    let short = &sentences[idx + if window[0] < window[1] { 0 } else { 1 }];
-                    let long = &sentences[idx + if window[0] < window[1] { 1 } else { 0 }];
                     let span = Span::new(
-                        short.first_word().unwrap().span.start,
-                        long.last().unwrap().span.end,
+                        sentences[idx].first_word().unwrap().span.start,
+                        sentences[idx + 1].last().unwrap().span.end,
                     );
                     lints.push(Lint {
                         span,
@@ -141,6 +135,7 @@ impl Linter for SentenceVariety {
                             window[0].max(window[1]),
                         ),
                         priority: 100,
+                        ..Default::default()
                     });
                 }
                 break; // Only flag once
