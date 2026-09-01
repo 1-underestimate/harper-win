@@ -220,6 +220,7 @@ mod oxford_comma;
 mod oxymorons;
 mod pale_by_comparison;
 mod passionate_about;
+mod passive_voice;
 mod pay_for_price;
 mod phrasal_verb_as_compound_noun;
 mod phrase_set_corrections;
@@ -240,6 +241,7 @@ mod quantifier_needs_of;
 mod quantifier_numeral_conflict;
 mod quite_quiet;
 mod quote_spacing;
+mod readability;
 mod reason_for_doing;
 mod redundant_acronyms;
 mod redundant_additive_adverbs;
@@ -258,6 +260,7 @@ mod run_into_problems_or_trouble;
 mod safe_to_save;
 mod save_to_safe;
 mod sentence_capitalization;
+mod sentence_variety;
 mod shoot_oneself_in_the_foot;
 mod simple_past_to_past_participle;
 mod since_duration;
@@ -303,6 +306,7 @@ mod till_date;
 mod to_adverb;
 mod to_to;
 mod to_two_too;
+mod tone;
 mod tote_tout;
 mod touristic;
 mod transposed_space;
@@ -342,11 +346,15 @@ pub use lint_group::{
 };
 pub use lint_kind::LintKind;
 pub use map_phrase_linter::MapPhraseLinter;
+pub use readability::Readability;
+pub use sentence_variety::SentenceVariety;
 pub use map_phrase_set_linter::MapPhraseSetLinter;
+pub use passive_voice::PassiveVoice;
 #[cfg(test)]
 pub(crate) use pooled_linter::PooledLinter;
 #[cfg(test)]
 pub(crate) use pooled_linter::for_tests::create_test_pool;
+pub use tone::Tone;
 pub use suggestion::{Suggestion, SuggestionCollectionExt};
 
 use crate::{Document, LSend, render_markdown};

@@ -16,6 +16,7 @@ mod indefinite_article;
 mod irregular_nouns;
 mod irregular_verbs;
 pub mod language_detection;
+pub use language_detection::{Language, LanguageDetection, detect_language, detect_doc_language};
 mod lexing;
 pub mod linting;
 mod mask;
